@@ -1,0 +1,10 @@
+{
+  "appId": "com.unifiedhealth.wallet",
+  "appName": "Swasthya Wallet",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#1e3a8a"
+  }
+}
