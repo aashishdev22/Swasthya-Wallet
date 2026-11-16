@@ -11,43 +11,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createAuthRouter } from './server/authRoutes.ts';
 import { createCitizenAuthStore } from './server/authStore.ts';
+import { isCorsOriginAllowed } from './server/cors.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const ALLOWED_ORIGINS = new Set([
-  'http://localhost:3000',
-  'http://localhost',
-  'https://localhost',
-  'capacitor://localhost',
-]);
-
-for (const extraOrigin of (process.env.CORS_ALLOWED_ORIGINS || '').split(',')) {
-  const cleaned = extraOrigin.trim().replace(/\/+$/, '');
-  if (cleaned) {
-    ALLOWED_ORIGINS.add(cleaned);
-  }
-}
-
-function isAllowedOrigin(origin: string): boolean {
-  if (ALLOWED_ORIGINS.has(origin)) return true;
-  if (origin.endsWith('.run.app') || origin.endsWith('.onrender.com')) return true;
-  if (origin.startsWith('http://localhost:') || origin.startsWith('https://localhost:')) return true;
-  return false;
-}
-
 async function startServer(): Promise<void> {
   const store = createCitizenAuthStore();
   await store.initialize();
   const storageInfo = store.getStorageInfo();
+  if (storageInfo.backend !== 'external-postgres-required') {
+    await store.checkConnectivity();
+  }
 
   const app = express();
   app.set('trust proxy', 1);
 
+  app.get('/healthz', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      mode: IS_PROD ? 'production' : 'development',
+      authStorage: storageInfo.backend,
+    });
+  });
+
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && isAllowedOrigin(origin)) {
+    const requestHost = req.get('x-forwarded-host') || req.get('host') || '';
+    if (origin && isCorsOriginAllowed({ origin, requestHost })) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
     }

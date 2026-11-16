@@ -20,6 +20,7 @@ import {
 import type { PgPoolLike } from './authStore.ts';
 import { AuthRateLimiter } from './rateLimiter.ts';
 import { createAuthRouter } from './authRoutes.ts';
+import { isCorsOriginAllowed } from './cors.ts';
 
 function createInMemoryMockPgPool(): { pool: PgPoolLike; queries: string[] } {
   const rows: Array<Record<string, unknown>> = [];
@@ -32,6 +33,10 @@ function createInMemoryMockPgPool(): { pool: PgPoolLike; queries: string[] } {
 
       if (sql.startsWith('CREATE TABLE')) {
         return { rows: [] as T[] };
+      }
+
+      if (sql === 'SELECT 1 AS OK') {
+        return { rows: [{ ok: 1 }] as unknown as T[] };
       }
 
       if (sql.includes('WHERE MOBILE_NORMALIZED = $1')) {
@@ -160,18 +165,108 @@ describe('Swasthya Wallet Backend Mobile + Password Security & Rate Limiting', (
     assert.equal(disabledCfg.ssl, false);
   });
 
-  test('createCitizenAuthStore selects Postgres when DATABASE_URL is configured and SQLite fallback otherwise', async () => {
+  test('createCitizenAuthStore enforces mandatory Postgres DATABASE_URL on Render and returns non-mock static host adapter on non-Render prod web host', async () => {
     const pgStore = createCitizenAuthStore({
+      NODE_ENV: 'production',
+      RENDER: 'true',
       DATABASE_URL: 'postgresql://user:pass@localhost:5432/swasthya_wallet',
     });
     assert.deepEqual(pgStore.getStorageInfo(), { backend: 'postgres', persistent: true });
     await pgStore.close();
 
-    const sqliteStore = createCitizenAuthStore({
+    assert.throws(
+      () => createCitizenAuthStore({ NODE_ENV: 'production', RENDER: 'true' }),
+      /DATABASE_URL is mandatory on Render/i
+    );
+    assert.throws(
+      () => createCitizenAuthStore({ RENDER_SERVICE_ID: 'srv-123' }),
+      /DATABASE_URL is mandatory on Render/i
+    );
+    assert.throws(
+      () => createCitizenAuthStore({ NODE_ENV: 'production', REQUIRE_POSTGRES: 'true' }),
+      /DATABASE_URL is mandatory on Render/i
+    );
+    assert.throws(
+      () => createCitizenAuthStore({ DATABASE_URL: 'sqlite://local.db' }),
+      /Invalid DATABASE_URL protocol/i
+    );
+
+    // Non-Render production static host (Cloud Run frontend) boots cleanly without falling back to SQLite/mocks
+    const cloudRunWebStore = createCitizenAuthStore({ NODE_ENV: 'production' });
+    assert.deepEqual(cloudRunWebStore.getStorageInfo(), {
+      backend: 'external-postgres-required',
+      persistent: false,
+    });
+    await assert.rejects(() => cloudRunWebStore.checkConnectivity(), /Render backend/i);
+    await assert.rejects(() => cloudRunWebStore.findByMobile('9876543210'), /Render backend/i);
+    await cloudRunWebStore.close();
+
+    const devSqliteStore = createCitizenAuthStore({
+      NODE_ENV: 'development',
       SWASTHYA_AUTH_DB_PATH: ':memory:',
     });
-    assert.deepEqual(sqliteStore.getStorageInfo(), { backend: 'sqlite', persistent: false });
-    await sqliteStore.close();
+    assert.deepEqual(devSqliteStore.getStorageInfo(), { backend: 'sqlite', persistent: false });
+    await devSqliteStore.close();
+  });
+
+  test('isCorsOriginAllowed enforces secure same-origin defaults and configurable CORS_ALLOWED_ORIGINS', () => {
+    const prodEnv = {
+      NODE_ENV: 'production',
+      RENDER_EXTERNAL_URL: 'https://swasthya-wallet-api.onrender.com',
+      CORS_ALLOWED_ORIGINS: 'https://ais-pre-custom.run.app, https://portal.swasthyawallet.in/',
+    };
+
+    // Exact same-origin Host and configured origins allowed
+    assert.equal(
+      isCorsOriginAllowed({
+        origin: 'https://swasthya-wallet-api.onrender.com',
+        requestHost: 'swasthya-wallet-api.onrender.com',
+        env: prodEnv,
+      }),
+      true
+    );
+    assert.equal(
+      isCorsOriginAllowed({
+        origin: 'https://ais-pre-custom.run.app',
+        requestHost: 'swasthya-wallet-api.onrender.com',
+        env: prodEnv,
+      }),
+      true
+    );
+    assert.equal(
+      isCorsOriginAllowed({
+        origin: 'https://portal.swasthyawallet.in',
+        requestHost: 'swasthya-wallet-api.onrender.com',
+        env: prodEnv,
+      }),
+      true
+    );
+    // Capacitor WebView origins allowed
+    assert.equal(
+      isCorsOriginAllowed({
+        origin: 'capacitor://localhost',
+        requestHost: 'swasthya-wallet-api.onrender.com',
+        env: prodEnv,
+      }),
+      true
+    );
+    // Third-party wildcard .onrender.com / .run.app / unknown origins blocked unless explicitly listed
+    assert.equal(
+      isCorsOriginAllowed({
+        origin: 'https://unrelated-app.onrender.com',
+        requestHost: 'swasthya-wallet-api.onrender.com',
+        env: prodEnv,
+      }),
+      false
+    );
+    assert.equal(
+      isCorsOriginAllowed({
+        origin: 'https://untrusted.run.app',
+        requestHost: 'swasthya-wallet-api.onrender.com',
+        env: prodEnv,
+      }),
+      false
+    );
   });
 
   test('PostgresCitizenAuthStore creates schema, hashes passwords, verifies duplicates (23505), and updates hashes', async () => {
@@ -346,6 +441,7 @@ describe('Swasthya Wallet Backend Mobile + Password Security & Rate Limiting', (
       assert.equal(healthJson.mobilePasswordAuthEnabled, true);
       assert.equal(healthJson.storageBackend, 'postgres');
       assert.equal(healthJson.persistentStorageConfigured, true);
+      assert.equal(healthJson.databaseConnected, true);
 
       // 2. Reject mismatched confirmPassword cleanly
       const mismatchRes = await fetch(`${baseUrl}/register`, {

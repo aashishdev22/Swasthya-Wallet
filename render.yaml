@@ -20,6 +20,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: REQUIRE_POSTGRES
+        value: "true"
       - key: NODE_VERSION
         value: 22.23.2
       - key: DATABASE_URL
@@ -42,5 +44,7 @@ services:
         sync: false
       - key: VITE_FIREBASE_WEB_CLIENT_ID
         sync: false
+      - key: VITE_API_BASE_URL
+        value: https://swasthya-wallet-api.onrender.com
       - key: CORS_ALLOWED_ORIGINS
         sync: false

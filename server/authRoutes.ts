@@ -57,16 +57,35 @@ export function createAuthRouter(options?: {
   };
   const router = express.Router();
 
-  router.get('/health', (_req: Request, res: Response) => {
+  router.get('/health', async (_req: Request, res: Response) => {
     const summary = bridge.getFirebaseAdminSummary();
     const storageInfo = store.getStorageInfo();
-    res.json({
+    let databaseConnected = false;
+    try {
+      databaseConnected = await store.checkConnectivity();
+    } catch {
+      return res.status(503).json({
+        ok: false,
+        service: 'swasthya-wallet-auth',
+        firebaseProjectId: summary.projectId || null,
+        firebaseAdminActive: summary.adminSdkActive,
+        storageBackend: storageInfo.backend,
+        persistentStorageConfigured: storageInfo.persistent,
+        databaseConnected: false,
+        otpEnabled: false,
+        mobilePasswordAuthEnabled: true,
+        error: 'PostgreSQL / auth database connectivity check failed.',
+      });
+    }
+
+    return res.json({
       ok: true,
       service: 'swasthya-wallet-auth',
       firebaseProjectId: summary.projectId || null,
       firebaseAdminActive: summary.adminSdkActive,
       storageBackend: storageInfo.backend,
       persistentStorageConfigured: storageInfo.persistent,
+      databaseConnected,
       otpEnabled: false,
       mobilePasswordAuthEnabled: true,
     });

@@ -6,7 +6,7 @@
  *
  * Implements (zero OTP):
  * - Google Sign-Up & Sign-In (Web popup/redirect + Android Credential Manager via SocialLogin)
- * - Mobile Number (+91) + Password registration & login backed by Express SQLite scrypt + Firebase Auth
+ * - Mobile Number (+91) + Password registration & login backed by Express PostgreSQL scrypt + Firebase Auth
  * - Firebase Email & Password registration, login, and Email Password Reset
  * - Strict verified-email & UID-isolated local vault provisioning
  * - Safe session persistence and vault-locking logout without erasing local records
@@ -54,23 +54,17 @@ import { createCleanPatientProfile } from './supabaseService.ts';
 
 let nativeGoogleInitialized = false;
 
+const PRODUCTION_RENDER_API_BASE_URL = 'https://swasthya-wallet-api.onrender.com';
+
 export function getAuthApiBaseUrl(): string {
   const envBase = ((import.meta as any).env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
   if (envBase) return envBase;
-  if (isNativeCapacitorAndroid()) {
-    return '';
-  }
-  return '';
+  return PRODUCTION_RENDER_API_BASE_URL;
 }
 
 function buildAuthApiUrl(endpoint: string): string {
   const base = getAuthApiBaseUrl();
   const cleanPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-  if (isNativeCapacitorAndroid() && !base) {
-    throw new Error(
-      'Mobile + Password backend URL (VITE_API_BASE_URL) is not configured for standalone Android APK builds. Set VITE_API_BASE_URL in .env before building APK or use Google / Email sign-in.'
-    );
-  }
   return `${base}${cleanPath}`;
 }
 

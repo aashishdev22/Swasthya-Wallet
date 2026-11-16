@@ -47,7 +47,7 @@ export interface PublicCitizenAuthSummary {
 }
 
 export interface AuthStorageInfo {
-  backend: 'postgres' | 'sqlite';
+  backend: 'postgres' | 'sqlite' | 'external-postgres-required';
   persistent: boolean;
 }
 
@@ -61,6 +61,7 @@ export interface PgPoolLike {
 
 export interface CitizenAuthStoreAdapter {
   initialize(): Promise<void>;
+  checkConnectivity(): Promise<boolean>;
   findByMobile(mobileInput: string): Promise<StoredCitizenAuthRecord | null>;
   findByEmail(emailInput: string): Promise<StoredCitizenAuthRecord | null>;
   findByFirebaseUid(firebaseUid: string): Promise<StoredCitizenAuthRecord | null>;
@@ -256,6 +257,12 @@ export class PostgresCitizenAuthStore implements CitizenAuthStoreAdapter {
     return this.initPromise;
   }
 
+  public async checkConnectivity(): Promise<boolean> {
+    await this.initialize();
+    await this.pool.query('SELECT 1 AS ok');
+    return true;
+  }
+
   private async createSchema(): Promise<void> {
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS citizen_auth_accounts (
@@ -408,6 +415,11 @@ export class CitizenAuthStore implements CitizenAuthStoreAdapter {
     // SQLite schema initialized synchronously during construction
   }
 
+  public async checkConnectivity(): Promise<boolean> {
+    this.db.prepare('SELECT 1').get();
+    return true;
+  }
+
   private initSchema(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS citizen_auth_accounts (
@@ -547,18 +559,81 @@ export class CitizenAuthStore implements CitizenAuthStoreAdapter {
   }
 }
 
+/**
+ * Guard adapter used strictly when a web-only production container (e.g., AI Studio Cloud Run)
+ * serves the built frontend without local DATABASE_URL because citizen auth runs against Render PostgreSQL.
+ * Never falls back to SQLite, IndexedDB, or mock storage in production.
+ */
+export class ExternalBackendAuthStore implements CitizenAuthStoreAdapter {
+  private readonly errorMessage =
+    'PostgreSQL DATABASE_URL is configured exclusively on the Render backend (https://swasthya-wallet-api.onrender.com).';
+
+  public async initialize(): Promise<void> {
+    console.info(`[SwasthyaAuth] Web container mode: ${this.errorMessage}`);
+  }
+
+  public async checkConnectivity(): Promise<boolean> {
+    throw new Error(this.errorMessage);
+  }
+
+  public async findByMobile(): Promise<StoredCitizenAuthRecord | null> {
+    throw new Error(this.errorMessage);
+  }
+
+  public async findByEmail(): Promise<StoredCitizenAuthRecord | null> {
+    throw new Error(this.errorMessage);
+  }
+
+  public async findByFirebaseUid(): Promise<StoredCitizenAuthRecord | null> {
+    throw new Error(this.errorMessage);
+  }
+
+  public async createAccount(): Promise<StoredCitizenAuthRecord> {
+    throw new Error(this.errorMessage);
+  }
+
+  public async updatePasswordHashForUid(): Promise<void> {
+    throw new Error(this.errorMessage);
+  }
+
+  public getStorageInfo(): AuthStorageInfo {
+    return { backend: 'external-postgres-required', persistent: false };
+  }
+
+  public async close(): Promise<void> {
+    // no-op
+  }
+}
+
+export function isRenderRuntime(env: Record<string, string | undefined> = process.env): boolean {
+  return env.RENDER === 'true' || Boolean(env.RENDER_SERVICE_ID) || env.REQUIRE_POSTGRES === 'true';
+}
+
 export function createCitizenAuthStore(
   env: Record<string, string | undefined> = process.env
 ): CitizenAuthStoreAdapter {
   const databaseUrl = (env.DATABASE_URL || '').trim();
   if (databaseUrl) {
+    if (!databaseUrl.startsWith('postgres://') && !databaseUrl.startsWith('postgresql://')) {
+      throw new Error(
+        '[SwasthyaAuth] Invalid DATABASE_URL protocol. Expected postgres:// or postgresql:// connection string.'
+      );
+    }
     return new PostgresCitizenAuthStore(databaseUrl);
   }
 
-  if (env.NODE_ENV === 'production') {
-    console.warn(
-      '[SwasthyaAuth] WARNING: DATABASE_URL is not set in production. Falling back to local SQLite, which is ephemeral on Render Free containers.'
+  if (isRenderRuntime(env)) {
+    throw new Error(
+      '[SwasthyaAuth] Fatal: DATABASE_URL is mandatory on Render backend deployments. PostgreSQL persistent storage is required.'
     );
   }
+
+  if (env.NODE_ENV === 'production') {
+    return new ExternalBackendAuthStore();
+  }
+
+  console.warn(
+    '[SwasthyaAuth] Development mode without DATABASE_URL: using temporary local SQLite fallback (not permitted in production/Render).'
+  );
   return new CitizenAuthStore();
 }
