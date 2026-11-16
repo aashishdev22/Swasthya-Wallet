@@ -103,6 +103,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
+      {/* Optional Post-Google Sign-Up Missing Profile Details Notice (never fabricated) */}
+      {(!patient.dob || !patient.phone) && (
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-blue-50 border border-blue-200 text-blue-950 text-xs flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <span className="material-symbols-outlined text-[20px] text-blue-700 shrink-0">badge</span>
+            <div>
+              <div className="font-bold">Optional Citizen Details Needed for Clinic Indexing</div>
+              <p className="text-blue-800 mt-0.5">
+                {!patient.phone && !patient.dob
+                  ? 'Add your +91 mobile number and Date of Birth in Settings whenever needed for appointment alerts or lab indexing.'
+                  : !patient.phone
+                  ? 'Add your +91 mobile number in Settings whenever needed for SMS reminders or hospital visits.'
+                  : 'Add your Date of Birth in Settings whenever needed for clinical record indexing.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('settings')}
+            className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-xs cursor-pointer shrink-0"
+          >
+            Update Profile in Settings
+          </button>
+        </div>
+      )}
+
       {/* Welcome & Citizen Health Card */}
       <section className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

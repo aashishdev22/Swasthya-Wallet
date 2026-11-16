@@ -189,3 +189,69 @@ export interface DashboardSummary {
   unreadNotificationsCount: number;
   activeMedicinesCount: number;
 }
+
+export type MedicalSystemType = 'allopathy' | 'ayurveda' | 'homeopathy';
+
+export interface JanAushadhiEquivalent {
+  name: string;
+  genericCode: string;
+  approxPrice: number;
+  savingsPct: number;
+}
+
+export interface MedicineItem {
+  id: string;
+  name: string;
+  system: MedicalSystemType;
+  genericOrActiveSalt: string;
+  dosageForm: string;
+  strengthOrPotency: string;
+  manufacturer: string;
+  approxMrp: number;
+  onlineAvailability: {
+    apollo: string;
+    tata1mg: string;
+    netmeds: string;
+    janAushadhiKendra: string;
+  };
+  nearbyPharmaciesCount: number;
+  ingredientsList: string[];
+  indications: string;
+  directions: string;
+  brandName?: string;
+  genericName?: string;
+  activeSalt?: string;
+  strength?: string;
+  knownSafetyInfo?: string;
+  safetyWarning?: string;
+  drugInteractions?: string[];
+  sanskritName?: string;
+  commonName?: string;
+  englishName?: string;
+  botanicalName?: string;
+  botanicalOrLatinName?: string;
+  classicalOrProprietary?: string;
+  classicalFormulation?: string;
+  ayushLicenceInfo?: string;
+  ayushLicenseNo?: string;
+  remedyName?: string;
+  latinName?: string;
+  potency?: string;
+  dilution?: string;
+  motherTinctureInfo?: string;
+  prescriptionInstructions?: string;
+  janAushadhiEquivalent?: JanAushadhiEquivalent;
+}
+
+export interface MedicineAlternative {
+  id: string;
+  name: string;
+  matchType: 'exact_match' | 'same_ingredient' | 'different_system';
+  matchLabel: string;
+  brandOrMaker: string;
+  dosageForm: string;
+  strengthOrPotency: string;
+  approxPrice: number;
+  savingsInfo?: string;
+  sourceNotes: string;
+}

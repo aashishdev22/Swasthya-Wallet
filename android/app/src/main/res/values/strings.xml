@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Swasthya Wallet</string>
+    <string name="title_activity_main">Swasthya Wallet</string>
+    <string name="package_name">com.swasthyawallet.app</string>
+    <string name="custom_url_scheme">com.swasthyawallet.app</string>
+    <string name="default_web_client_id" translatable="false">87460259103-lg3e5vvl88qf6p6qpecrda9ju111nri5.apps.googleusercontent.com</string>
+    <string name="server_client_id" translatable="false">87460259103-lg3e5vvl88qf6p6qpecrda9ju111nri5.apps.googleusercontent.com</string>
+</resources>

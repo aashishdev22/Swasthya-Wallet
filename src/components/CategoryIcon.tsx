@@ -6,8 +6,7 @@
  */
 
 import React from 'react';
-import { MedicalRecord } from '../data/mockData.ts';
-import { MedicineItem } from '../data/medicineDatabase.ts';
+import { MedicalRecord, MedicineItem } from '../types/health.ts';
 import {
   Stethoscope,
   FlaskConical,

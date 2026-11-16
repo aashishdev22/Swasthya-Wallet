@@ -7,8 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { detectRecordCategory, detectMedicineCategory } from './CategoryIcon.tsx';
-import { MedicalRecord } from '../data/mockData.ts';
-import { MedicineItem } from '../data/medicineDatabase.ts';
+import { MedicalRecord, MedicineItem } from '../types/health.ts';
 
 test('detectRecordCategory accurately identifies specific clinical categories', () => {
   // Kidney test

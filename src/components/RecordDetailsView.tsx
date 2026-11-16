@@ -6,7 +6,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { MedicalRecord, PatientProfile } from '../data/mockData.ts';
+import { MedicalRecord, PatientProfile } from '../types/health.ts';
 import { SupportedLanguage, getTranslation, formatIndianDate } from '../utils/i18n.ts';
 import { RecordCategoryIcon } from './CategoryIcon.tsx';
 import { syncEngine, SyncStatusInfo } from '../utils/syncEngine.ts';

@@ -10,20 +10,17 @@
  * - SHA-256 plaintext integrity digest verified after decryption before restore
  */
 
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth,
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
   User,
   signOut,
+  Auth,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { getFirebaseAuth } from './firebase.ts';
 
-// Initialize Firebase App for Google Drive OAuth flow
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-export const auth = getAuth(app);
+export const auth: Auth | null = getFirebaseAuth();
 
 const provider = new GoogleAuthProvider();
 // Least privilege: drive.file allows app to create/read only its own created files/folders
@@ -370,6 +367,9 @@ export function getDriveStatus(): DriveStatus {
  * Connect to Google Drive via Google OAuth 2.0 with drive.file scope
  */
 export async function connectGoogleDrive(): Promise<{ user: User; accessToken: string }> {
+  if (!auth) {
+    throw new Error('Firebase Authentication is not configured. Cannot authorize Google Drive.');
+  }
   try {
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -394,7 +394,9 @@ export async function connectGoogleDrive(): Promise<{ user: User; accessToken: s
 
 export async function disconnectGoogleDrive(): Promise<void> {
   try {
-    await signOut(auth);
+    if (auth) {
+      await signOut(auth);
+    }
   } catch {
     // ignore
   }
@@ -403,6 +405,9 @@ export async function disconnectGoogleDrive(): Promise<void> {
 }
 
 export function initGoogleDriveListener(onStateChange: (status: DriveStatus) => void): () => void {
+  if (!auth) {
+    return () => {};
+  }
   return onAuthStateChanged(auth, async (user) => {
     driveUser = user;
     onStateChange(getDriveStatus());

@@ -899,7 +899,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="pt-2 border-t border-slate-200/60">
                 <span className="text-[11px] text-slate-500">
-                  Supabase Auth handles sign-in/OTP only; medical records stay on your device.
+                  Firebase Auth &amp; mobile-password verification handle sign-in only; medical records stay encrypted on this device ({storageStats?.storageEngine === 'AndroidSQLite' ? 'Encrypted Android SQLite' : 'IndexedDB'}).
                 </span>
               </div>
             </div>

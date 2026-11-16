@@ -3,16 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { AuthHeader, AuthScreenType } from './AuthHeader.tsx';
 import { AuthFooter } from './AuthFooter.tsx';
 import {
-  registerWithSupabasePhoneStart,
-  verifySupabasePhoneSignupOtp,
-  resendSupabasePhoneSignupOtp,
-  getOtpResendCooldown,
-  validateOtpCode,
-  PendingPhoneRegistration,
   validateDob,
   normalizeMobile,
   validateEmail,
@@ -20,12 +14,19 @@ import {
   generateSuggestedUsername,
   UserAccount,
 } from '../../utils/auth.ts';
+import { getFirebaseConfigError, isFirebaseConfigured } from '../../utils/firebase.ts';
+import {
+  registerCitizenWithBackendAndFirebase,
+  signInWithGoogleFirebase,
+} from '../../utils/firebaseAuth.ts';
+import { linkGoogleSignInIdentity } from '../../utils/googleDrive.ts';
 import { SupportedLanguage } from '../../utils/i18n.ts';
 
 interface PatientRegistrationViewProps {
   onSuccessRegister: (userData: UserAccount) => void;
   onNavigate: (screen: AuthScreenType) => void;
   onReturnToPortal: () => void;
+  initialAuthError?: string | null;
   currentLang?: SupportedLanguage;
   onSelectLang?: (lang: SupportedLanguage) => void;
 }
@@ -34,13 +35,13 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
   onSuccessRegister,
   onNavigate,
   onReturnToPortal,
+  initialAuthError = null,
   currentLang = 'en',
   onSelectLang,
 }) => {
-  // 6 Fields in Exact Order:
   // 1. Full Legal Name
   const [fullName, setFullName] = useState('');
-  // 2. Date of Birth (DD/MM/YYYY)
+  // 2. Date of Birth (DD/MM/YYYY) - optional for medical indexing
   const [dob, setDob] = useState('');
   // 3. Mobile Number (+91 default, 10 digits)
   const [mobileNumber, setMobileNumber] = useState('');
@@ -51,56 +52,25 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
   // 6. Confirm Password
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  // Optional Biometric Passkey setup after registration (never synthetic)
+  // Optional Biometric Passkey enrollment preference
   const [enrollBiometrics, setEnrollBiometrics] = useState(false);
-  // Required Terms & Privacy Consent (Section 4)
+  // Required Terms & Privacy Consent
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   // UI state
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [pendingOtp, setPendingOtp] = useState<PendingPhoneRegistration | null>(null);
-  const [otpInput, setOtpInput] = useState('');
-  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
-  const [isResendingOtp, setIsResendingOtp] = useState(false);
-  const [otpStatusNotice, setOtpStatusNotice] = useState<string | null>(null);
-  const [resendCount, setResendCount] = useState(0);
-  const [lastOtpSentAt, setLastOtpSentAt] = useState<number | null>(null);
-  const [cooldownTick, setCooldownTick] = useState(0);
-  const [verifyAttempts, setVerifyAttempts] = useState(0);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(initialAuthError);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [successAccount, setSuccessAccount] = useState<UserAccount | null>(null);
   const [emailLinkNotice, setEmailLinkNotice] = useState<string | null>(null);
 
-  const MAX_VERIFY_ATTEMPTS = 5;
-  const MAX_RESENDS = 3;
-  const RESEND_COOLDOWN_SEC = 60;
-
-  // Field touch tracking
   const [touched, setTouched] = useState<Record<string, boolean>>({});
-
   const markTouched = (field: string) => {
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
-
-  // Live cooldown ticker for Resend OTP button
-  const cooldownState = getOtpResendCooldown(
-    resendCount,
-    lastOtpSentAt,
-    Date.now(),
-    MAX_RESENDS,
-    RESEND_COOLDOWN_SEC
-  );
-
-  useEffect(() => {
-    if (!pendingOtp || !lastOtpSentAt) return;
-    if (cooldownState.secondsRemaining <= 0) return;
-    const timer = setInterval(() => {
-      setCooldownTick((t) => t + 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [pendingOtp, lastOtpSentAt, cooldownState.secondsRemaining, cooldownTick]);
 
   // Live password validation
   const passStrength = validatePasswordStrength(password);
@@ -131,22 +101,24 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
-    setOtpStatusNotice(null);
+    setStatusNotice(null);
 
     if (!fullName.trim() || fullName.trim().length < 2) {
-      setErrorMessage('Please enter your Full Legal Name as printed on your Aadhaar card.');
+      setErrorMessage('Please enter your Full Legal Name (at least 2 characters).');
       return;
     }
 
-    const dobCheck = validateDob(dob);
-    if (!dobCheck.valid) {
-      setErrorMessage(dobCheck.error || 'Please enter a valid Date of Birth in DD/MM/YYYY format.');
-      return;
+    if (dob.trim().length > 0) {
+      const dobCheck = validateDob(dob);
+      if (!dobCheck.valid) {
+        setErrorMessage(dobCheck.error || 'Please enter a valid Date of Birth in DD/MM/YYYY format.');
+        return;
+      }
     }
 
     const normMob = normalizeMobile(mobileNumber);
     if (!normMob) {
-      setErrorMessage('Please enter a valid Indian 10-digit mobile number (starts with 6, 7, 8, or 9).');
+      setErrorMessage('Please enter a valid Indian 10-digit mobile number (+91, starting with 6, 7, 8, or 9).');
       return;
     }
 
@@ -173,118 +145,74 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
     setIsSubmitting(true);
 
     try {
-      const res = await registerWithSupabasePhoneStart({
+      const res = await registerCitizenWithBackendAndFirebase({
         fullName,
         dob,
-        mobileNumber,
+        mobileNumber: normMob,
         email,
         password,
         confirmPassword,
-        enrollBiometrics,
       });
 
-      if (!res.success || !res.pending) {
-        setErrorMessage(
-          res.error || 'Could not dispatch SMS verification OTP. Please check your details and try again.'
-        );
-        setIsSubmitting(false);
-        return;
-      }
-
-      setPendingOtp(res.pending);
-      setOtpInput('');
-      setVerifyAttempts(0);
-      setResendCount(0);
-      setLastOtpSentAt(Date.now());
-      setOtpStatusNotice(`6-digit SMS OTP dispatched to ${res.pending.maskedPhone}.`);
       setIsSubmitting(false);
-    } catch {
-      setErrorMessage('An unexpected error occurred while sending SMS OTP. Please try again.');
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleVerifyOtpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingOtp) return;
-    setErrorMessage(null);
-    setOtpStatusNotice(null);
-
-    if (verifyAttempts >= MAX_VERIFY_ATTEMPTS) {
-      setErrorMessage('Maximum OTP verification attempts reached. Please resend a new OTP before retrying.');
-      return;
-    }
-
-    const otpCheck = validateOtpCode(otpInput);
-    if (!otpCheck.valid) {
-      setErrorMessage(otpCheck.error || 'Enter the 6-digit SMS OTP.');
-      return;
-    }
-
-    setIsVerifyingOtp(true);
-    try {
-      const res = await verifySupabasePhoneSignupOtp({
-        pending: pendingOtp,
-        otpCode: otpCheck.cleaned,
-      });
 
       if (!res.success || !res.user) {
-        setVerifyAttempts((prev) => prev + 1);
-        setErrorMessage(res.error || 'Invalid or expired 6-digit OTP.');
-        setIsVerifyingOtp(false);
+        setErrorMessage(
+          res.error || 'Could not create your Swasthya Wallet account. Please review your details and try again.'
+        );
         return;
       }
 
-      setEmailLinkNotice(res.emailLinkNotice || null);
-      setPendingOtp(null);
+      setEmailLinkNotice(
+        res.verificationEmailSent
+          ? `A Firebase email verification link has been sent to ${res.user.email}.`
+          : null
+      );
       setSuccessAccount(res.user);
-      setIsVerifyingOtp(false);
     } catch {
-      setVerifyAttempts((prev) => prev + 1);
-      setErrorMessage('OTP verification request failed. Please try again.');
-      setIsVerifyingOtp(false);
+      setIsSubmitting(false);
+      setErrorMessage('An unexpected error occurred while creating your account. Please try again.');
     }
   };
 
-  const handleResendOtp = async () => {
-    if (!pendingOtp || isResendingOtp) return;
-    const check = getOtpResendCooldown(
-      resendCount,
-      lastOtpSentAt,
-      Date.now(),
-      MAX_RESENDS,
-      RESEND_COOLDOWN_SEC
-    );
-    if (check.lockedOut) {
-      setErrorMessage('Maximum SMS OTP resend limit reached (3/3). Please wait before creating a new request.');
-      return;
-    }
-    if (!check.canResend) {
-      setErrorMessage(`Please wait ${check.secondsRemaining}s before requesting another OTP.`);
-      return;
-    }
-
+  const handleGoogleSignUp = async () => {
     setErrorMessage(null);
-    setOtpStatusNotice(null);
-    setIsResendingOtp(true);
+    setStatusNotice(null);
+    setIsGoogleLoading(true);
 
     try {
-      const res = await resendSupabasePhoneSignupOtp(pendingOtp.e164Phone);
-      setIsResendingOtp(false);
-      if (!res.success) {
-        setErrorMessage(res.error || 'Could not resend SMS OTP.');
+      const result = await signInWithGoogleFirebase();
+      if (!result.success) {
+        setIsGoogleLoading(false);
+        setErrorMessage(
+          result.error || 'Google authentication failed. Account and local vault were not created.'
+        );
         return;
       }
-      setResendCount((prev) => prev + 1);
-      setLastOtpSentAt(Date.now());
-      setVerifyAttempts(0);
-      setOtpInput('');
-      setOtpStatusNotice(`A fresh 6-digit SMS OTP has been sent to ${pendingOtp.maskedPhone}.`);
+
+      if (result.redirectPending) {
+        setStatusNotice('Redirecting to Google account selection...');
+        return;
+      }
+
+      if (result.account) {
+        if (result.account.email) {
+          linkGoogleSignInIdentity(result.account.email, result.account.fullName);
+        }
+        setIsGoogleLoading(false);
+        onSuccessRegister(result.account);
+        return;
+      }
+
+      setIsGoogleLoading(false);
+      setErrorMessage('Google sign-up did not return an authenticated citizen profile.');
     } catch {
-      setIsResendingOtp(false);
-      setErrorMessage('Unable to resend SMS OTP right now. Please try again shortly.');
+      setIsGoogleLoading(false);
+      setErrorMessage('Google authentication failed. Please try again.');
     }
   };
+
+  const firebaseReady = isFirebaseConfigured();
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-800 flex flex-col justify-between selection:bg-blue-100">
@@ -310,132 +238,14 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
             </div>
           </div>
 
-          {/* Step 2: Dedicated Mobile SMS OTP Verification Screen */}
-          {pendingOtp && !successAccount ? (
-            <form onSubmit={handleVerifyOtpSubmit} className="p-6 sm:p-8 space-y-5 animate-fadeIn">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[26px]">sms</span>
-                </div>
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">Verify Mobile Number</h2>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    Enter the 6-digit SMS verification code sent to{' '}
-                    <strong className="font-mono text-slate-900">{pendingOtp.maskedPhone}</strong>
-                  </p>
-                </div>
-              </div>
+          {!firebaseReady && (
+            <div className="bg-amber-50 border-b border-amber-200 px-5 py-3 text-xs text-amber-900 flex items-start gap-2">
+              <span className="material-symbols-outlined text-[18px] text-amber-700 shrink-0 mt-0.5">warning</span>
+              <span>{getFirebaseConfigError()}</span>
+            </div>
+          )}
 
-              {errorMessage && (
-                <div
-                  role="alert"
-                  className="bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm rounded-xl p-3.5 flex items-start gap-2.5 animate-fadeIn"
-                >
-                  <span className="material-symbols-outlined text-[20px] text-red-500 shrink-0">error</span>
-                  <div className="font-medium">{errorMessage}</div>
-                </div>
-              )}
-
-              {otpStatusNotice && !errorMessage && (
-                <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-xl p-3 flex items-center gap-2">
-                  <span className="material-symbols-outlined text-[18px] text-emerald-600 shrink-0">
-                    mark_chat_read
-                  </span>
-                  <span>{otpStatusNotice}</span>
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label htmlFor="reg-otp-input" className="block text-xs font-semibold text-slate-700">
-                    6-Digit Mobile OTP <span className="text-red-500">*</span>
-                  </label>
-                  <span className="text-[11px] text-slate-500">
-                    Attempts left: {Math.max(0, MAX_VERIFY_ATTEMPTS - verifyAttempts)}/{MAX_VERIFY_ATTEMPTS}
-                  </span>
-                </div>
-                <input
-                  id="reg-otp-input"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  aria-label="6-digit SMS verification code"
-                  maxLength={6}
-                  required
-                  value={otpInput}
-                  onChange={(e) => {
-                    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
-                    setOtpInput(digits);
-                    if (errorMessage) setErrorMessage(null);
-                  }}
-                  placeholder="• • • • • •"
-                  className="w-full text-center tracking-[0.45em] text-xl font-mono font-bold px-4 py-3 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                />
-                <p className="text-[11px] text-slate-500 text-center">
-                  Your Swasthya Wallet account is created only after confirming this Supabase SMS OTP.
-                </p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-3 pt-1">
-                <button
-                  type="submit"
-                  disabled={isVerifyingOtp || verifyAttempts >= MAX_VERIFY_ATTEMPTS || otpInput.length !== 6}
-                  className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white font-semibold py-3 px-4 rounded-xl text-sm transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {isVerifyingOtp ? (
-                    <>
-                      <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-                      <span>Verifying OTP...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="material-symbols-outlined text-[18px]">verified</span>
-                      <span>Verify OTP</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleResendOtp}
-                  disabled={isResendingOtp || !cooldownState.canResend}
-                  className="sm:w-48 bg-slate-100 hover:bg-slate-200 disabled:bg-slate-50 disabled:text-slate-400 text-slate-800 font-semibold py-3 px-4 rounded-xl text-xs sm:text-sm border border-slate-200 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {isResendingOtp ? (
-                    <>
-                      <span className="w-3.5 h-3.5 border-2 border-slate-400 border-t-blue-600 rounded-full animate-spin"></span>
-                      <span>Sending...</span>
-                    </>
-                  ) : cooldownState.lockedOut ? (
-                    <span>Resend Limit Reached</span>
-                  ) : !cooldownState.canResend ? (
-                    <span>Resend in {cooldownState.secondsRemaining}s</span>
-                  ) : (
-                    <>
-                      <span className="material-symbols-outlined text-[16px]">refresh</span>
-                      <span>Resend OTP ({MAX_RESENDS - resendCount} left)</span>
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingOtp(null);
-                    setErrorMessage(null);
-                    setOtpStatusNotice(null);
-                  }}
-                  className="text-slate-600 hover:text-slate-900 font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[16px]">arrow_back</span>
-                  <span>Edit Mobile Number / Details</span>
-                </button>
-                <span className="text-[11px] text-slate-400">Supabase SMS Auth</span>
-              </div>
-            </form>
-          ) : successAccount ? (
+          {successAccount ? (
             <div className="p-6 sm:p-8 space-y-6 animate-fadeIn">
               <div className="w-14 h-14 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
                 <span className="material-symbols-outlined text-[32px]">check_circle</span>
@@ -444,14 +254,16 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
               <div className="text-center space-y-2">
                 <h2 className="text-xl font-bold text-slate-900">Swasthya Wallet Created Successfully!</h2>
                 <p className="text-slate-600 text-sm max-w-md mx-auto">
-                  Your mobile number (+91 {successAccount.mobileNumber}) is verified and your encrypted health locker is active.
+                  {successAccount.mobileNumber
+                    ? `Registered +91 ${successAccount.mobileNumber} and ${successAccount.email}. Your encrypted local health locker is ready.`
+                    : `Your Firebase citizen account (${successAccount.email}) and encrypted local health locker are ready.`}
                 </p>
               </div>
 
               {/* Account Credentials Summary Card */}
               <div className="bg-blue-50 border border-blue-200 rounded-xl p-5 space-y-3">
                 <div className="text-xs font-semibold uppercase tracking-wider text-blue-800">
-                  Your Verified Citizen Account
+                  Your Citizen Health Locker Account
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                   <div>
@@ -464,24 +276,28 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                       {successAccount.username}
                     </span>
                   </div>
-                  <div>
-                    <span className="text-xs text-slate-500 block">Verified Mobile:</span>
-                    <span className="font-semibold text-emerald-700 flex items-center gap-1">
-                      <span>+91 {successAccount.mobileNumber}</span>
-                      <span className="material-symbols-outlined text-[14px]">verified</span>
-                    </span>
-                  </div>
+                  {successAccount.mobileNumber && (
+                    <div>
+                      <span className="text-xs text-slate-500 block">Registered Mobile:</span>
+                      <span className="font-semibold text-emerald-700 flex items-center gap-1">
+                        <span>+91 {successAccount.mobileNumber}</span>
+                        <span className="material-symbols-outlined text-[14px]">check_circle</span>
+                      </span>
+                    </div>
+                  )}
                   <div>
                     <span className="text-xs text-slate-500 block">Email Address:</span>
-                    <span className="font-semibold text-slate-800">{successAccount.email}</span>
+                    <span className="font-semibold text-slate-800 break-all">{successAccount.email}</span>
                   </div>
-                  <div className="sm:col-span-2 pt-2 border-t border-blue-200 flex items-center justify-between">
+                  <div className="sm:col-span-2 pt-2 border-t border-blue-200 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className="text-xs text-slate-500 block">ABHA Health ID:</span>
-                      <span className="font-mono font-semibold text-emerald-700">{successAccount.abhaId}</span>
+                      <span className="text-xs text-slate-500 block">Local Vault Identity:</span>
+                      <span className="font-mono text-xs font-semibold text-emerald-700">
+                        UID {successAccount.firebaseUid?.slice(0, 12) || successAccount.id.slice(0, 12)}...
+                      </span>
                     </div>
                     <span className="text-xs bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-medium">
-                      Zero-Knowledge Enclave
+                      Local-First Enclave
                     </span>
                   </div>
                 </div>
@@ -512,25 +328,94 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
               </div>
             </div>
           ) : (
-            /* Registration Form with Exact 6 Fields in Order */
             <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-5">
               {/* Error Alert */}
               {errorMessage && (
-                <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl p-3.5 flex items-start gap-2.5 animate-fadeIn">
+                <div
+                  role="alert"
+                  className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl p-3.5 flex items-start gap-2.5 animate-fadeIn"
+                >
                   <span className="material-symbols-outlined text-[20px] text-red-500 shrink-0">error</span>
                   <div className="text-xs sm:text-sm font-medium">{errorMessage}</div>
                 </div>
               )}
 
-              {/* Aadhaar Information Note */}
-              <div className="bg-blue-50/60 border border-blue-200/80 rounded-xl p-3 flex items-start gap-2.5 text-xs text-slate-600">
-                <span className="material-symbols-outlined text-[18px] text-blue-600 shrink-0 mt-0.5">info</span>
-                <div>
-                  Enter your name and date of birth exactly as printed on your Aadhaar card for medical record indexing. We do not store your Aadhaar number or claim automated UIDAI verification without authorized integration.
+              {statusNotice && !errorMessage && (
+                <div className="bg-blue-50 border border-blue-200 text-blue-900 text-xs rounded-xl p-3 flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[18px] text-blue-600 shrink-0">sync</span>
+                  <span>{statusNotice}</span>
+                </div>
+              )}
+
+              {/* Option 1: Direct Google Sign-Up */}
+              <section
+                aria-label="Continue with Google Registration"
+                className="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-bold uppercase tracking-wider text-blue-800">
+                    Option 1 • Instant Account Setup
+                  </span>
+                  <span className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    Firebase Google Auth
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGoogleSignUp}
+                  disabled={isGoogleLoading}
+                  className="w-full bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-800 font-semibold py-3 px-4 rounded-xl text-sm border border-slate-300 transition-colors shadow-xs flex items-center justify-center gap-3 cursor-pointer"
+                >
+                  {isGoogleLoading ? (
+                    <span className="w-4 h-4 border-2 border-slate-400 border-t-blue-600 rounded-full animate-spin"></span>
+                  ) : (
+                    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                      />
+                    </svg>
+                  )}
+                  <span>{isGoogleLoading ? 'Opening Google Account Selection...' : 'Continue with Google'}</span>
+                </button>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Automatically creates your Swasthya Wallet account and UID-isolated local health locker using your verified Google profile.
+                </p>
+              </section>
+
+              {/* Divider */}
+              <div className="relative my-2">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-slate-200"></div>
+                </div>
+                <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
+                  <span className="bg-white px-3 text-slate-500 font-bold text-center">
+                    OR REGISTER WITH MOBILE &amp; EMAIL
+                  </span>
                 </div>
               </div>
 
-              {/* Exact 6 Fields in Strict Order */}
+              {/* Citizen Security Note */}
+              <div className="bg-blue-50/60 border border-blue-200/80 rounded-xl p-3 flex items-start gap-2.5 text-xs text-slate-600">
+                <span className="material-symbols-outlined text-[18px] text-blue-600 shrink-0 mt-0.5">shield_lock</span>
+                <div>
+                  Register once with your <strong>Mobile Number (+91)</strong>, <strong>Email Address</strong>, and strong password. Sign in directly using either your Mobile + Password or Email + Password.
+                </div>
+              </div>
+
+              {/* Registration Fields */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* 1. Full Legal Name */}
                 <div className="space-y-1.5">
@@ -547,24 +432,23 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                       if (errorMessage) setErrorMessage(null);
                     }}
                     onBlur={() => markTouched('fullName')}
-                    placeholder="Enter name exactly as on Aadhaar"
+                    placeholder="Enter your full name"
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
                   />
                   <p className="text-[11px] text-slate-500">
-                    Exact full legal name printed on your Aadhaar card
+                    Used on your health locker profile card
                   </p>
                 </div>
 
-                {/* 2. Date of Birth */}
+                {/* 2. Date of Birth (Optional) */}
                 <div className="space-y-1.5">
                   <label htmlFor="reg-dob" className="block text-xs font-semibold text-slate-700">
-                    2. Date of Birth (DD/MM/YYYY) <span className="text-red-500">*</span>
+                    2. Date of Birth (DD/MM/YYYY) <span className="text-slate-400">(Optional)</span>
                   </label>
                   <div className="relative">
                     <input
                       id="reg-dob"
                       type="text"
-                      required
                       value={dob}
                       onChange={handleDobChange}
                       onBlur={() => markTouched('dob')}
@@ -576,7 +460,7 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                       calendar_month
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500">Format: DD/MM/YYYY</p>
+                  <p className="text-[11px] text-slate-500">Optional • Format: DD/MM/YYYY</p>
                 </div>
 
                 {/* 3. Mobile Number */}
@@ -603,7 +487,10 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                       className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-r-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
                     />
                   </div>
-                  <p className="text-[11px] text-slate-500">Valid Indian 10 digits starting with 6-9</p>
+                  <p className="text-[11px] text-slate-500">
+                    Valid 10-digit Indian mobile (starts with 6-9)
+                    {touched.mobileNumber && mobileNumber.trim() && !liveNormalizedMob ? ' • Check format' : ''}
+                  </p>
                 </div>
 
                 {/* 4. Email Address */}
@@ -624,7 +511,7 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                     placeholder="name@example.com"
                     className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
                   />
-                  <p className="text-[11px] text-slate-500">For account recovery and health updates</p>
+                  <p className="text-[11px] text-slate-500">For verification link, sign-in, and password reset</p>
                 </div>
 
                 {/* 5. Password */}
@@ -659,6 +546,7 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
                       className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                     >
                       <span className="material-symbols-outlined text-[18px]">
                         {showPassword ? 'visibility_off' : 'visibility'}
@@ -759,6 +647,7 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                       type="button"
                       onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                       className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
                     >
                       <span className="material-symbols-outlined text-[18px]">
                         {showConfirmPassword ? 'visibility_off' : 'visibility'}
@@ -825,7 +714,7 @@ export const PatientRegistrationView: React.FC<PatientRegistrationViewProps> = (
                   />
                   <div className="flex items-center gap-1.5">
                     <span className="material-symbols-outlined text-[18px] text-blue-600">fingerprint</span>
-                    <span className="font-medium">Prompt to enroll hardware Biometric / Passkey after OTP verification</span>
+                    <span className="font-medium">Prompt to enroll hardware Biometric / Passkey after registration</span>
                   </div>
                 </label>
               </div>

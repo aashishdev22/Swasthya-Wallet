@@ -10,7 +10,7 @@ import {
   INDIAN_MEDICINE_CATALOG,
   MedicalSystemType,
   MedicineItem,
-} from '../data/medicineDatabase.ts';
+} from '../utils/medicineFormulary.ts';
 import { UserMedicine } from '../types/health.ts';
 import { SupportedLanguage, getTranslation } from '../utils/i18n.ts';
 import { MedicineCategoryIcon } from './CategoryIcon.tsx';

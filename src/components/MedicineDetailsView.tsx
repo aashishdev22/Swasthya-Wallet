@@ -6,8 +6,7 @@
  */
 
 import React, { useState } from 'react';
-import { MedicineItem } from '../data/medicineDatabase.ts';
-import { UserMedicine } from '../types/health.ts';
+import { MedicineItem, UserMedicine } from '../types/health.ts';
 import { SupportedLanguage, formatIndianCurrency } from '../utils/i18n.ts';
 import { MedicineCategoryIcon } from './CategoryIcon.tsx';
 

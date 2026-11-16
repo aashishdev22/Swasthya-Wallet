@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "Swasthya Wallet",
-  "short_name": "Swasthya",
+  "short_name": "Swasthya Wallet",
   "description": "Digital Health Locker for Citizens - Secure personal health records, multi-system prescription assistant, and offline medical vault",
   "start_url": "/",
   "scope": "/",

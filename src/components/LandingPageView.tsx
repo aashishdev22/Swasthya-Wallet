@@ -10,6 +10,8 @@ interface LandingPageViewProps {
   onGoToLogin: () => void;
   onGoToRegister: () => void;
   onDemoLogin?: () => void;
+  initialAuthError?: string | null;
+  onClearAuthError?: () => void;
   currentLang: SupportedLanguage;
   onSelectLang: (lang: SupportedLanguage) => void;
 }
@@ -17,6 +19,8 @@ interface LandingPageViewProps {
 export const LandingPageView: React.FC<LandingPageViewProps> = ({
   onGoToLogin,
   onGoToRegister,
+  initialAuthError = null,
+  onClearAuthError,
   currentLang,
   onSelectLang,
 }) => {
@@ -130,6 +134,30 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
       {/* Hero Section */}
       <main className="flex-1 max-w-5xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-12 sm:py-16 flex flex-col items-center justify-center text-center">
+        {initialAuthError && (
+          <div
+            role="alert"
+            className="w-full max-w-2xl mb-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm flex items-start justify-between gap-3 text-left"
+          >
+            <div className="flex items-start gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-rose-600 shrink-0">error</span>
+              <div>
+                <div className="font-bold">Google Authentication Could Not Be Completed</div>
+                <p className="mt-0.5">{initialAuthError}</p>
+              </div>
+            </div>
+            {onClearAuthError && (
+              <button
+                type="button"
+                onClick={onClearAuthError}
+                className="text-rose-700 hover:text-rose-900 font-semibold text-xs shrink-0 cursor-pointer"
+                aria-label="Dismiss authentication error"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
         {/* Brand Icon Shield */}
         <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-blue-600/10 border border-blue-200 text-blue-600 flex items-center justify-center mb-6 shadow-xs">
           <span className="material-symbols-outlined text-[38px] sm:text-[44px]">health_and_safety</span>

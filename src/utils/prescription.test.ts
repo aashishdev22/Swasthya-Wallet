@@ -11,7 +11,7 @@ import {
   INDIAN_MEDICINE_CATALOG,
   findMedicineAlternatives,
   MANDATORY_SAFETY_DISCLAIMER,
-} from '../data/medicineDatabase.ts';
+} from './medicineFormulary.ts';
 
 test('Prescription OCR: Correctly identifies and extracts Allopathic prescriptions', () => {
   const result = parseOfflinePrescriptionFallback('Doctor_Prescription_Allopathy_Dolo.jpg');

@@ -7,7 +7,7 @@
 
 import React, { useState, useEffect } from 'react';
 import QRCode from 'qrcode';
-import { MedicalRecord, PatientProfile } from '../data/mockData.ts';
+import { MedicalRecord, PatientProfile } from '../types/health.ts';
 import { SupportedLanguage, getTranslation } from '../utils/i18n.ts';
 
 interface FullScreenQrShareViewProps {

@@ -49,10 +49,21 @@ import { BiometricChallengeModal } from './components/BiometricChallengeModal.ts
 import { LandingPageView } from './components/LandingPageView.tsx';
 import {
   UserAccount,
-  getActiveAuthenticatedUser,
-  signOutActiveUser,
-  supabaseUserToUserAccount,
+  isNativeCapacitorAndroid,
+  parseOAuthCallbackParams,
 } from './utils/auth.ts';
+import { onAuthStateChanged } from 'firebase/auth';
+import { getFirebaseAuth } from './utils/firebase.ts';
+import {
+  completeFirebaseRedirectIfPending,
+  ensureFirebaseGoogleUserInitialized,
+  firebaseUserToUserAccount,
+  getActiveFirebaseUser,
+  isFirebaseGoogleUser,
+  resolveFirebaseProvider,
+  signOutFirebaseUser,
+} from './utils/firebaseAuth.ts';
+import { resolveVaultIdForFirebaseUid } from './utils/vaultIdentity.ts';
 import { FullScreenQrShareView } from './components/FullScreenQrShareView.tsx';
 import { RecipientVerificationView } from './components/RecipientVerificationView.tsx';
 import { PrescriptionAssistantView } from './components/PrescriptionAssistantView.tsx';
@@ -62,7 +73,7 @@ import { RecordDetailsView } from './components/RecordDetailsView.tsx';
 import { MedicineDetailsView } from './components/MedicineDetailsView.tsx';
 import { syncEngine } from './utils/syncEngine.ts';
 import { linkGoogleSignInIdentity } from './utils/googleDrive.ts';
-import { INDIAN_MEDICINE_CATALOG, MedicineItem } from './data/medicineDatabase.ts';
+import { INDIAN_MEDICINE_CATALOG, MedicineItem } from './utils/medicineFormulary.ts';
 import { getSupabaseClient, isSupabaseConfigured } from './utils/supabase.ts';
 import {
   createCleanPatientProfile,
@@ -76,8 +87,6 @@ import {
   fetchVaccinations,
   generateUuid,
   loadLocalUserVault,
-  removeProfilePhotoFromSupabase,
-  uploadProfilePhotoToSupabase,
 } from './utils/supabaseService.ts';
 import {
   localVaultDB,
@@ -118,7 +127,12 @@ export default function App() {
   useEffect(() => {
     currentAuthScreenRef.current = currentAuthScreen;
   }, [currentAuthScreen]);
+  const activeUserRef = useRef<UserAccount | null>(activeUser);
+  useEffect(() => {
+    activeUserRef.current = activeUser;
+  }, [activeUser]);
   const [passwordRecoveryRedirectMode, setPasswordRecoveryRedirectMode] = useState<boolean>(false);
+  const [authCallbackError, setAuthCallbackError] = useState<string | null>(null);
 
   // Centralized 12-Language Support State
   const [currentLang, setCurrentLang] = useState<SupportedLanguage>(getStoredLanguage());
@@ -205,6 +219,7 @@ export default function App() {
       email: user.email,
       phone: user.mobileNumber,
       abhaId: user.abhaId,
+      avatarUrl: user.avatarUrl,
     });
   }, []);
 
@@ -297,7 +312,12 @@ export default function App() {
         setMigrationReport(report);
 
         const vault = await localVaultDB.loadUserVault(user.id);
-        setPatient(vault.profile || fallbackProfile);
+        let resolvedProfile = vault.profile || fallbackProfile;
+        if (user.avatarUrl && !resolvedProfile.avatarUrl) {
+          resolvedProfile = { ...resolvedProfile, avatarUrl: user.avatarUrl };
+          await localVaultDB.saveUserProfile(user.id, resolvedProfile);
+        }
+        setPatient(resolvedProfile);
         setRecords(vault.records);
         setUserMedicines(vault.medicines);
         setVaccines(vault.vaccines);
@@ -320,62 +340,164 @@ export default function App() {
     [buildFallbackProfileFromUser]
   );
 
-  // Restore session on startup and subscribe to Supabase Auth changes (Google OAuth redirect etc.)
+  // Restore session on startup and subscribe to Firebase Auth state changes
   useEffect(() => {
     let mounted = true;
-    getActiveAuthenticatedUser()
-      .then(async (user) => {
+
+    const oauthCheck =
+      typeof window !== 'undefined'
+        ? parseOAuthCallbackParams(window.location.search, window.location.hash)
+        : null;
+
+    const initFirebaseSession = async () => {
+      if (oauthCheck?.error) {
+        const msg =
+          oauthCheck.errorDescription ||
+          'Google authentication was cancelled or denied. No account or local session was created.';
+        if (mounted) {
+          setAuthCallbackError(msg);
+          setCurrentAuthScreen('register');
+          setIsBootstrappingAuth(false);
+        }
+        if (typeof window !== 'undefined' && window.history?.replaceState) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+        return;
+      }
+
+      try {
+        // 1. Check if returning from Web signInWithRedirect Google flow
+        const redirectRes = await completeFirebaseRedirectIfPending();
+        if (!mounted) return;
+        if (redirectRes.handled) {
+          if (!redirectRes.success || !redirectRes.account) {
+            await signOutFirebaseUser();
+            setAuthCallbackError(
+              redirectRes.error || 'Google authentication failed verification. No account or session was created.'
+            );
+            setCurrentAuthScreen('register');
+            return;
+          }
+          if (redirectRes.account.email) {
+            linkGoogleSignInIdentity(redirectRes.account.email, redirectRes.account.fullName);
+          }
+          setAuthCallbackError(null);
+          setCurrentAuthScreen(null);
+          setCurrentTab('dashboard');
+          await hydrateUserSession(redirectRes.account);
+          showToast(
+            redirectRes.isNewUser
+              ? `Swasthya Wallet account & local vault created for ${redirectRes.account.fullName}!`
+              : `Welcome back, ${redirectRes.account.fullName}! Health locker unlocked.`
+          );
+          return;
+        }
+
+        // 2. Restore persisted Firebase Auth session cleanly
+        const user = await getActiveFirebaseUser();
         if (!mounted) return;
         if (user) {
+          if (user.authProvider === 'google' && user.googleEmail) {
+            linkGoogleSignInIdentity(user.googleEmail, user.fullName);
+          }
           setCurrentAuthScreen(null);
+          setCurrentTab('dashboard');
           await hydrateUserSession(user);
         } else {
           setCurrentAuthScreen('landing');
         }
-      })
-      .finally(() => {
+      } finally {
         if (mounted) setIsBootstrappingAuth(false);
-      });
+      }
+    };
 
-    const client = getSupabaseClient();
-    const authSub = client?.auth.onAuthStateChange(async (event, session) => {
-      if (!mounted) return;
-      if (event === 'PASSWORD_RECOVERY') {
-        setPasswordRecoveryRedirectMode(true);
-        setCurrentAuthScreen('recovery');
-        return;
-      }
-      if (event === 'SIGNED_IN' && session?.user) {
-        const activeScreen = currentAuthScreenRef.current;
-        if (activeScreen === 'register' || activeScreen === 'recovery' || activeScreen === 'login') {
-          return;
-        }
-        const account = supabaseUserToUserAccount(session.user);
-        setCurrentAuthScreen(null);
-        await hydrateUserSession(account);
-      } else if (event === 'SIGNED_OUT') {
-        syncEngine.setActiveUserId(null);
-        syncEngine.setBackupPassphrase(null);
-        setActiveUser(null);
-        setMigrationReport(null);
-        setPatient(EMPTY_CITIZEN_PROFILE);
-        setRecords([]);
-        setUserMedicines([]);
-        setVaccines([]);
-        setAppointments([]);
-        setDelegations([]);
-        setAuditLogs([]);
-        setNotifications([]);
-        setPasswordRecoveryRedirectMode(false);
-        setCurrentAuthScreen('landing');
-      }
-    });
+    initFirebaseSession();
+
+    const fbAuth = getFirebaseAuth();
+    const unsubscribeAuth = fbAuth
+      ? onAuthStateChanged(fbAuth, async (fbUser) => {
+          if (!mounted) return;
+
+          if (!fbUser) {
+            if (activeUserRef.current) {
+              syncEngine.setActiveUserId(null);
+              syncEngine.setBackupPassphrase(null);
+              setActiveUser(null);
+              setMigrationReport(null);
+              setPatient(EMPTY_CITIZEN_PROFILE);
+              setRecords([]);
+              setUserMedicines([]);
+              setVaccines([]);
+              setAppointments([]);
+              setDelegations([]);
+              setAuditLogs([]);
+              setNotifications([]);
+              setPasswordRecoveryRedirectMode(false);
+              setCurrentAuthScreen('landing');
+            }
+            return;
+          }
+
+          // Skip redundant hydration if this Firebase UID is already active in state
+          if (
+            activeUserRef.current &&
+            (activeUserRef.current.firebaseUid === fbUser.uid || activeUserRef.current.id === fbUser.uid)
+          ) {
+            return;
+          }
+
+          const isGoogle = isFirebaseGoogleUser(fbUser);
+          const activeScreen = currentAuthScreenRef.current;
+
+          // Let interactive registration/login/recovery flows finish their form/summary screens
+          if (!isGoogle && (activeScreen === 'register' || activeScreen === 'recovery' || activeScreen === 'login')) {
+            return;
+          }
+
+          if (isGoogle) {
+            const googleRes = await ensureFirebaseGoogleUserInitialized(fbUser);
+            if (!mounted) return;
+            if (!googleRes.success || !googleRes.account) {
+              await signOutFirebaseUser();
+              setAuthCallbackError(
+                googleRes.error || 'Google authentication failed verification. No account or session was created.'
+              );
+              setCurrentAuthScreen('register');
+              return;
+            }
+            linkGoogleSignInIdentity(googleRes.account.email, googleRes.account.fullName);
+            setAuthCallbackError(null);
+            setCurrentAuthScreen(null);
+            setCurrentTab('dashboard');
+            await hydrateUserSession(googleRes.account);
+            return;
+          }
+
+          const mapping = resolveVaultIdForFirebaseUid({
+            firebaseUid: fbUser.uid,
+            authProvider: resolveFirebaseProvider(fbUser),
+            verifiedEmail: fbUser.emailVerified && fbUser.email ? fbUser.email : undefined,
+            verifiedPhone: fbUser.phoneNumber || undefined,
+          });
+          const existingVault = localVaultDB.isPersistentStorageSupported()
+            ? await localVaultDB.loadUserVault(mapping.vaultId).catch(() => null)
+            : null;
+          const account = firebaseUserToUserAccount(fbUser, existingVault?.profile);
+          setCurrentAuthScreen(null);
+          setCurrentTab('dashboard');
+          await hydrateUserSession(account);
+        })
+      : () => {};
+
+    if (isNativeCapacitorAndroid()) {
+      // Native Android uses @capgo/capacitor-social-login + Firebase Auth + EncryptedVaultSqlite
+    }
 
     return () => {
       mounted = false;
-      authSub?.data.subscription.unsubscribe();
+      unsubscribeAuth();
     };
-  }, [hydrateUserSession]);
+  }, [hydrateUserSession, showToast]);
 
   const recordAuditEvent = useCallback(
     async (event: Omit<AuditEvent, 'id' | 'timestamp'>) => {
@@ -411,7 +533,7 @@ export default function App() {
   );
 
   const handleLogout = async () => {
-    await signOutActiveUser();
+    await signOutFirebaseUser();
     linkGoogleSignInIdentity(null);
     syncEngine.setActiveUserId(null);
     syncEngine.setBackupPassphrase(null);
@@ -800,7 +922,7 @@ export default function App() {
     setCurrentTab(tab);
   };
 
-  // Profile Photo Upload / Remove Handlers (Local Vault + Optional Private Supabase Storage)
+  // Profile Photo Upload / Remove Handlers (Local Vault First)
   const handleProfilePhotoUploadConfirmed = async (payload: {
     blob: Blob;
     ext: string;
@@ -810,29 +932,10 @@ export default function App() {
       return { success: false, error: 'Please sign in first to update your profile photo.' };
     }
 
-    let finalUrl = payload.dataUrl;
-    let finalPath = `local://vault/${activeUser.id}/avatar.${payload.ext}`;
-    let updatedAt = new Date().toISOString();
-    let storageNote = 'Stored cropped profile photo in local IndexedDB vault.';
-
-    if (isSupabaseConfigured() && (typeof navigator === 'undefined' || navigator.onLine)) {
-      const res = await uploadProfilePhotoToSupabase(
-        activeUser.id,
-        payload.blob,
-        payload.ext,
-        patient.avatarPath
-      );
-      if (res.error || !res.data) {
-        return {
-          success: false,
-          error: res.error || 'Profile photo upload failed. Previous photo kept intact.',
-        };
-      }
-      finalUrl = res.data.signedUrl;
-      finalPath = res.data.avatarPath;
-      updatedAt = res.data.updatedAt;
-      storageNote = 'Uploaded cropped profile photo to private "profile-photos" bucket & saved locally.';
-    }
+    const finalUrl = payload.dataUrl;
+    const finalPath = `local://vault/${activeUser.id}/avatar.${payload.ext}`;
+    const updatedAt = new Date().toISOString();
+    const storageNote = 'Stored cropped profile photo securely in local encrypted device vault.';
 
     const updatedProfile: PatientProfile = {
       ...patient,
@@ -862,18 +965,6 @@ export default function App() {
   }> => {
     if (!activeUser) {
       return { success: false, error: 'Please sign in first to remove your profile photo.' };
-    }
-
-    if (
-      isSupabaseConfigured() &&
-      patient.avatarPath &&
-      !patient.avatarPath.startsWith('local://') &&
-      (typeof navigator === 'undefined' || navigator.onLine)
-    ) {
-      const res = await removeProfilePhotoFromSupabase(activeUser.id, patient.avatarPath);
-      if (res.error) {
-        return { success: false, error: res.error };
-      }
     }
 
     const updatedProfile: PatientProfile = {
@@ -1183,8 +1274,16 @@ export default function App() {
     return (
       <>
         <LandingPageView
-          onGoToLogin={() => setCurrentAuthScreen('login')}
-          onGoToRegister={() => setCurrentAuthScreen('register')}
+          initialAuthError={authCallbackError}
+          onClearAuthError={() => setAuthCallbackError(null)}
+          onGoToLogin={() => {
+            setAuthCallbackError(null);
+            setCurrentAuthScreen('login');
+          }}
+          onGoToRegister={() => {
+            setAuthCallbackError(null);
+            setCurrentAuthScreen('register');
+          }}
           currentLang={currentLang}
           onSelectLang={handleSelectLang}
         />
@@ -1202,15 +1301,24 @@ export default function App() {
     return (
       <>
         <PatientLoginView
+          initialAuthError={authCallbackError}
           onSuccessLogin={async (targetUser, userAccount) => {
+            setAuthCallbackError(null);
             setCurrentAuthScreen(null);
+            setCurrentTab('dashboard');
             if (userAccount) {
               await hydrateUserSession(userAccount);
             }
             showToast(`Welcome back, ${targetUser || userAccount?.fullName || 'Citizen'}! Health locker unlocked.`);
           }}
-          onNavigate={(s) => setCurrentAuthScreen(s)}
-          onReturnToPortal={() => setCurrentAuthScreen('landing')}
+          onNavigate={(s) => {
+            setAuthCallbackError(null);
+            setCurrentAuthScreen(s);
+          }}
+          onReturnToPortal={() => {
+            setAuthCallbackError(null);
+            setCurrentAuthScreen('landing');
+          }}
           currentLang={currentLang}
           onSelectLang={handleSelectLang}
         />
@@ -1228,14 +1336,23 @@ export default function App() {
     return (
       <>
         <PatientRegistrationView
+          initialAuthError={authCallbackError}
           onSuccessRegister={async (userData) => {
+            setAuthCallbackError(null);
             linkGoogleSignInIdentity(null);
             setCurrentAuthScreen(null);
+            setCurrentTab('dashboard');
             await hydrateUserSession(userData);
             showToast(`Swasthya Wallet provisioned for ${userData.fullName}. Welcome!`);
           }}
-          onNavigate={(s) => setCurrentAuthScreen(s)}
-          onReturnToPortal={() => setCurrentAuthScreen('landing')}
+          onNavigate={(s) => {
+            setAuthCallbackError(null);
+            setCurrentAuthScreen(s);
+          }}
+          onReturnToPortal={() => {
+            setAuthCallbackError(null);
+            setCurrentAuthScreen('landing');
+          }}
           currentLang={currentLang}
           onSelectLang={handleSelectLang}
         />

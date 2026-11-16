@@ -6,7 +6,7 @@
  *
  * Architecture:
  * - Primary medical source of truth: Local encrypted device vault (IndexedDB / Android SQLite adapter)
- * - Supabase is strictly decoupled from ongoing medical-data storage/sync (Auth & OTP only)
+ * - Supabase is strictly decoupled from ongoing medical-data storage/sync (Firebase Auth & local vault active)
  * - Google Drive serves exclusively as encrypted user-controlled backup & restore with
  *   PBKDF2-SHA-256 + AES-256-GCM + SHA-256 integrity checks
  */

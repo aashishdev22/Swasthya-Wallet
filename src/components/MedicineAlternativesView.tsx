@@ -11,7 +11,7 @@ import {
   MedicineItem,
   findMedicineAlternatives,
   MANDATORY_SAFETY_DISCLAIMER,
-} from '../data/medicineDatabase.ts';
+} from '../utils/medicineFormulary.ts';
 import { SupportedLanguage, getTranslation, formatIndianCurrency } from '../utils/i18n.ts';
 
 interface MedicineAlternativesViewProps {

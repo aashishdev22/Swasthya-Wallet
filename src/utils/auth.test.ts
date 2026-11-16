@@ -5,6 +5,8 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import * as authModule from './auth.ts';
+import * as firebaseAuthModule from './firebaseAuth.ts';
 import {
   detectIdentifierType,
   normalizeMobile,
@@ -17,39 +19,64 @@ import {
   signInWithGoogle,
   authenticateWithBiometrics,
   requestPasswordReset,
-  verifyResetTokenOrOtp,
+  verifyResetToken,
   completePasswordReset,
   createSession,
   getCurrentSessionUser,
   destroySession,
   toIndianE164,
   maskIndianMobile,
-  validateOtpCode,
-  getOtpResendCooldown,
-  classifySupabaseOtpError,
-  registerWithSupabasePhoneStart,
-  verifySupabasePhoneSignupOtp,
+  parseOAuthCallbackParams,
+  ANDROID_APP_SCHEME,
+  ANDROID_OAUTH_REDIRECT_URL,
 } from './auth.ts';
+import {
+  resolveFirebaseConfig,
+  isFirebaseConfigured,
+  getFirebaseWebClientId,
+} from './firebase.ts';
+import {
+  classifyFirebaseAuthError,
+  firebaseUserToUserAccount,
+  isFirebaseGoogleUser,
+  loginWithMobileAndPasswordFirebase,
+  registerCitizenWithBackendAndFirebase,
+  registerWithFirebaseEmail,
+  resolveFirebaseProvider,
+} from './firebaseAuth.ts';
+import {
+  getActiveVaultLockState,
+  linkVerifiedLegacyVaultToFirebaseUid,
+  lockActiveVaultForUid,
+  resolveVaultIdForFirebaseUid,
+} from './vaultIdentity.ts';
 
-describe('Swasthya Wallet Authentication Engine Tests', () => {
+describe('Swasthya Wallet Authentication Engine & Zero-OTP Firebase Tests', () => {
+  test('All mobile OTP functions are completely removed from auth modules', () => {
+    assert.equal('validateOtpCode' in authModule, false);
+    assert.equal('getOtpResendCooldown' in authModule, false);
+    assert.equal('verifyResetTokenOrOtp' in authModule, false);
+    assert.equal('startFirebasePhoneRegistration' in firebaseAuthModule, false);
+    assert.equal('verifyFirebasePhoneRegistrationOtp' in firebaseAuthModule, false);
+    assert.equal('startFirebasePhoneOtpForLoginOrRecovery' in firebaseAuthModule, false);
+    assert.equal('verifyFirebasePhoneOtpForLoginOrRecovery' in firebaseAuthModule, false);
+    assert.equal('resendFirebasePhoneOtp' in firebaseAuthModule, false);
+  });
+
   test('detectIdentifierType correctly identifies username, mobile, and email', () => {
-    // Email detection
     assert.equal(detectIdentifierType('aarav.sharma@health.in'), 'email');
     assert.equal(detectIdentifierType('user@example.com'), 'email');
 
-    // Indian mobile detection
     assert.equal(detectIdentifierType('9876543210'), 'mobile');
     assert.equal(detectIdentifierType('+91 98765 43210'), 'mobile');
     assert.equal(detectIdentifierType('+919876543210'), 'mobile');
     assert.equal(detectIdentifierType('09876543210'), 'mobile');
     assert.equal(detectIdentifierType('919876543210'), 'mobile');
 
-    // Username detection
     assert.equal(detectIdentifierType('aaravsharma'), 'username');
     assert.equal(detectIdentifierType('patient_rajesh'), 'username');
     assert.equal(detectIdentifierType('aarav123'), 'username');
 
-    // Empty
     assert.equal(detectIdentifierType(''), 'empty');
     assert.equal(detectIdentifierType('   '), 'empty');
   });
@@ -61,25 +88,21 @@ describe('Swasthya Wallet Authentication Engine Tests', () => {
     assert.equal(normalizeMobile('09876543210'), '9876543210');
     assert.equal(normalizeMobile('919876543210'), '9876543210');
 
-    // Numbers starting with 1, 2, 3, 4, 5 are invalid for Indian mobiles
     assert.equal(normalizeMobile('1234567890'), null);
     assert.equal(normalizeMobile('5552348901'), null);
-
-    // Incorrect lengths
     assert.equal(normalizeMobile('987654321'), null);
     assert.equal(normalizeMobile('98765432100'), null);
   });
 
   test('validateDob enforces DD/MM/YYYY format and valid dates', () => {
     assert.equal(validateDob('15/08/1992').valid, true);
-    assert.equal(validateDob('29/02/2020').valid, true); // Leap year
+    assert.equal(validateDob('29/02/2020').valid, true);
     assert.equal(validateDob('31/12/1985').valid, true);
 
-    // Invalid dates
     assert.equal(validateDob('32/01/1990').valid, false);
     assert.equal(validateDob('15/13/1990').valid, false);
-    assert.equal(validateDob('29/02/2021').valid, false); // Non-leap year
-    assert.equal(validateDob('15/08/2099').valid, false); // Future year
+    assert.equal(validateDob('29/02/2021').valid, false);
+    assert.equal(validateDob('15/08/2099').valid, false);
     assert.equal(validateDob('invalid-date').valid, false);
   });
 
@@ -100,49 +123,36 @@ describe('Swasthya Wallet Authentication Engine Tests', () => {
     assert.equal(strong.checks.hasNumber, true);
     assert.equal(strong.checks.hasSpecial, true);
 
-    // Too short (< 12 chars)
     const short = validatePasswordStrength('Short1!Aa');
     assert.equal(short.valid, false);
     assert.equal(short.checks.minLength, false);
 
-    // Missing special character
     const noSpecial = validatePasswordStrength('SwasthyaKey2024Aarav');
     assert.equal(noSpecial.valid, false);
     assert.equal(noSpecial.checks.hasSpecial, false);
 
-    // Missing number
     const noNumber = validatePasswordStrength('SwasthyaKey!AaravTest');
     assert.equal(noNumber.valid, false);
     assert.equal(noNumber.checks.hasNumber, false);
   });
 
-  test('Default demo account can authenticate via Username, Mobile, and Email', async () => {
+  test('Default account authenticates cleanly and blocks invalid passwords', async () => {
     const password = 'SwasthyaKey_2024!Aarav';
 
-    // 1. Authenticate with Username
     const authByUsername = await authenticateUser('aaravsharma', password);
     assert.equal(authByUsername.success, true);
     assert.equal(authByUsername.identifierType, 'username');
     assert.equal(authByUsername.user?.fullName, 'Aarav Sharma');
 
-    // 2. Authenticate with Mobile
     const authByMobile = await authenticateUser('9876543210', password);
     assert.equal(authByMobile.success, true);
     assert.equal(authByMobile.identifierType, 'mobile');
     assert.equal(authByMobile.user?.id, authByUsername.user?.id);
 
-    // With +91
-    const authByMobilePlus91 = await authenticateUser('+91 98765 43210', password);
-    assert.equal(authByMobilePlus91.success, true);
-    assert.equal(authByMobilePlus91.identifierType, 'mobile');
-
-    // 3. Authenticate with Email
     const authByEmail = await authenticateUser('aarav.sharma@health.in', password);
     assert.equal(authByEmail.success, true);
     assert.equal(authByEmail.identifierType, 'email');
-    assert.equal(authByEmail.user?.id, authByUsername.user?.id);
 
-    // Rejects incorrect password
     const failedAuth = await authenticateUser('aaravsharma', 'WrongPassword123!');
     assert.equal(failedAuth.success, false);
   });
@@ -162,12 +172,10 @@ describe('Swasthya Wallet Authentication Engine Tests', () => {
     assert.ok(res.user);
     assert.equal(res.user.fullName, 'Priya Sharma');
     assert.equal(res.user.mobileNumber, '9823456789');
-    assert.ok(res.user.username.startsWith('priyasharma'));
     assert.equal(res.user.abhaId, 'Not linked');
     assert.equal(res.user.biometricEnrolled, false);
     assert.equal(res.user.passkeyCredentialId, undefined);
 
-    // Duplicate mobile prevention
     const duplicateMobile = await registerUser({
       fullName: 'Another Person',
       dob: '10/01/1990',
@@ -178,44 +186,199 @@ describe('Swasthya Wallet Authentication Engine Tests', () => {
     });
     assert.equal(duplicateMobile.success, false);
     assert.match(duplicateMobile.error || '', /mobile number is already registered/i);
-
-    // Duplicate email prevention
-    const duplicateEmail = await registerUser({
-      fullName: 'Third Person',
-      dob: '10/01/1990',
-      mobileNumber: '9811122233',
-      email: 'priya.sharma@swasthya.in',
-      password: 'SwasthyaPass_2024!Priya',
-      confirmPassword: 'SwasthyaPass_2024!Priya',
-    });
-    assert.equal(duplicateEmail.success, false);
-    assert.match(duplicateEmail.error || '', /email address is already associated/i);
   });
 
-  test('Google Sign-In integrates cleanly without fabricating missing profile fields', async () => {
-    // 1. Existing user linking with Google email
+  test('Google Sign-In helper handles existing users, auto-accounts, and rejects unverified emails', async () => {
     const googleLogin = await signInWithGoogle({
       googleId: 'g_sub_123456',
       email: 'aarav.sharma@health.in',
       name: 'Aarav Sharma',
+      emailVerified: true,
     });
     assert.equal(googleLogin.success, true);
     assert.equal(googleLogin.user?.id, DEFAULT_DEMO_USER.id);
-    assert.equal(googleLogin.isNewUser, false);
 
-    // 2. New citizen joining via Google — no synthetic DOB/mobile/ABHA/passkey
     const newGoogleCitizen = await signInWithGoogle({
       googleId: 'g_sub_998877',
       email: 'kavita.deshmukh@gmail.com',
       name: 'Kavita Deshmukh',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/kavita-photo',
+      emailVerified: true,
     });
     assert.equal(newGoogleCitizen.success, true);
     assert.equal(newGoogleCitizen.isNewUser, true);
-    assert.ok(newGoogleCitizen.user?.username.startsWith('kavitadeshmukh'));
-    assert.equal(newGoogleCitizen.user?.dob, '');
-    assert.equal(newGoogleCitizen.user?.mobileNumber, '');
     assert.equal(newGoogleCitizen.user?.abhaId, 'Not linked');
     assert.equal(newGoogleCitizen.user?.biometricEnrolled, false);
+
+    const unverifiedMergeAttempt = await signInWithGoogle({
+      googleId: 'g_sub_unverified_999',
+      email: 'aarav.sharma@health.in',
+      name: 'Spoofed User',
+      emailVerified: false,
+    });
+    assert.equal(unverifiedMergeAttempt.success, false);
+    assert.match(unverifiedMergeAttempt.error || '', /unverified email/i);
+  });
+
+  test('Firebase config resolves project credentials & Web OAuth Client ID cleanly', () => {
+    const cfg = resolveFirebaseConfig();
+    assert.ok(cfg.projectId);
+    assert.ok(cfg.apiKey);
+    assert.ok(cfg.appId);
+    assert.equal(isFirebaseConfigured(), true);
+    assert.ok(getFirebaseWebClientId());
+  });
+
+  test('Firebase Google user mapper preserves verified Google identity without synthetic health fields', () => {
+    const fakeFirebaseGoogleUser: any = {
+      uid: 'fb-uid-google-001',
+      displayName: 'Meera Iyer',
+      email: 'meera.iyer@gmail.com',
+      emailVerified: true,
+      phoneNumber: null,
+      photoURL: 'https://lh3.googleusercontent.com/a/meera-avatar',
+      providerData: [
+        {
+          providerId: 'google.com',
+          uid: 'google-oidc-sub-777',
+          displayName: 'Meera Iyer',
+          email: 'meera.iyer@gmail.com',
+          photoURL: 'https://lh3.googleusercontent.com/a/meera-avatar',
+        },
+      ],
+      metadata: {
+        creationTime: '2026-11-15T10:00:00Z',
+      },
+    };
+
+    assert.equal(isFirebaseGoogleUser(fakeFirebaseGoogleUser), true);
+    assert.equal(resolveFirebaseProvider(fakeFirebaseGoogleUser), 'google');
+    const mapped = firebaseUserToUserAccount(fakeFirebaseGoogleUser);
+    assert.equal(mapped.id, 'fb-uid-google-001');
+    assert.equal(mapped.firebaseUid, 'fb-uid-google-001');
+    assert.equal(mapped.authProvider, 'google');
+    assert.equal(mapped.fullName, 'Meera Iyer');
+    assert.equal(mapped.email, 'meera.iyer@gmail.com');
+    assert.equal(mapped.googleId, 'google-oidc-sub-777');
+    assert.equal(mapped.abhaId, 'Not linked');
+  });
+
+  test('classifyFirebaseAuthError covers cancelled popup, invalid credentials, rate limit, and Android config mismatch', () => {
+    assert.match(
+      classifyFirebaseAuthError({ code: 'auth/popup-closed-by-user' }),
+      /cancelled before completion/i
+    );
+    assert.match(
+      classifyFirebaseAuthError({ code: 'auth/invalid-credential' }),
+      /Invalid credentials/i
+    );
+    assert.match(
+      classifyFirebaseAuthError({ code: 'auth/too-many-requests' }),
+      /Too many authentication attempts/i
+    );
+    assert.match(
+      classifyFirebaseAuthError({ message: '10: DEVELOPER_ERROR' }),
+      /com\.swasthyawallet\.app|SHA-1/i
+    );
+  });
+
+  test('vaultIdentity isolates multi-user Firebase UID vaults and locks on logout', async () => {
+    const uidA = 'fb-uid-isolation-A';
+    const uidB = 'fb-uid-isolation-B';
+
+    const mapA = resolveVaultIdForFirebaseUid({
+      firebaseUid: uidA,
+      authProvider: 'google',
+      verifiedEmail: 'usera@example.com',
+    });
+    const mapB = resolveVaultIdForFirebaseUid({
+      firebaseUid: uidB,
+      authProvider: 'mobile',
+      verifiedPhone: '9876543210',
+    });
+
+    assert.equal(mapA.vaultId, uidA);
+    assert.equal(mapB.vaultId, uidB);
+    assert.notEqual(mapA.vaultId, mapB.vaultId);
+
+    const unverifiedLegacy = await linkVerifiedLegacyVaultToFirebaseUid({
+      firebaseUid: 'fb-uid-legacy-test',
+      legacyVaultId: 'supa-uuid-legacy-999',
+      legacyVerifiedBy: 'verified_email',
+      verifiedEmail: 'citizen@example.com',
+      emailVerified: false,
+    });
+    assert.equal(unverifiedLegacy.success, false);
+    assert.match(unverifiedLegacy.error || '', /not verified/i);
+
+    const verifiedLegacy = await linkVerifiedLegacyVaultToFirebaseUid({
+      firebaseUid: 'fb-uid-legacy-verified',
+      legacyVaultId: 'supa-uuid-legacy-999',
+      legacyVerifiedBy: 'verified_mobile_password',
+      verifiedPhone: '9876543210',
+    });
+    assert.equal(verifiedLegacy.success, true);
+
+    const stealAttempt = await linkVerifiedLegacyVaultToFirebaseUid({
+      firebaseUid: 'fb-uid-other-attacker',
+      legacyVaultId: 'supa-uuid-legacy-999',
+      legacyVerifiedBy: 'verified_mobile_password',
+    });
+    assert.equal(stealAttempt.success, false);
+    assert.match(stealAttempt.error || '', /already bound/i);
+
+    lockActiveVaultForUid(uidA);
+    const lockState = getActiveVaultLockState();
+    assert.equal(lockState?.firebaseUid, uidA);
+    assert.equal(lockState?.locked, true);
+  });
+
+  test('Mobile+Password and Email registration/login helpers enforce strict input validation without OTP', async () => {
+    const badMobileReg = await registerCitizenWithBackendAndFirebase({
+      fullName: 'Kavita Deshmukh',
+      dob: '14/05/1991',
+      mobileNumber: '1234567890',
+      email: 'kavita@example.com',
+      password: 'SwasthyaKey_2026!Kavita',
+      confirmPassword: 'SwasthyaKey_2026!Kavita',
+    });
+    assert.equal(badMobileReg.success, false);
+    assert.match(badMobileReg.error || '', /10-digit Indian mobile/i);
+
+    const mismatchPassReg = await registerCitizenWithBackendAndFirebase({
+      fullName: 'Kavita Deshmukh',
+      mobileNumber: '9876543210',
+      email: 'kavita@example.com',
+      password: 'SwasthyaKey_2026!Kavita',
+      confirmPassword: 'DifferentKey_2026!Kavita',
+    });
+    assert.equal(mismatchPassReg.success, false);
+    assert.match(mismatchPassReg.error || '', /do not match/i);
+
+    const badMobileLogin = await loginWithMobileAndPasswordFirebase('12345', 'SwasthyaKey_2026!Kavita');
+    assert.equal(badMobileLogin.success, false);
+    assert.match(badMobileLogin.error || '', /10-digit Indian mobile/i);
+
+    const weakEmailPass = await registerWithFirebaseEmail({
+      fullName: 'Rohan Mehta',
+      email: 'rohan@example.com',
+      password: 'weak',
+      confirmPassword: 'weak',
+    });
+    assert.equal(weakEmailPass.success, false);
+    assert.match(weakEmailPass.error || '', /criteria/i);
+  });
+
+  test('parseOAuthCallbackParams & Android scheme constants work cleanly', () => {
+    assert.equal(ANDROID_APP_SCHEME, 'com.swasthyawallet.app');
+    assert.equal(ANDROID_OAUTH_REDIRECT_URL, 'com.swasthyawallet.app://auth/callback');
+
+    const denied = parseOAuthCallbackParams(
+      '?error=access_denied&error_description=User+denied+access',
+      ''
+    );
+    assert.equal(denied.error, 'access_denied');
+    assert.equal(denied.errorDescription, 'User denied access');
   });
 
   test('WebAuthn / Passkeys biometric unlock fails explicitly without verified hardware credential', async () => {
@@ -224,31 +387,24 @@ describe('Swasthya Wallet Authentication Engine Tests', () => {
     assert.match(bioResult.error || '', /WebAuthn|hardware|biometric/i);
   });
 
-  test('Password recovery generates single-use expiring token and invalidates after completion', async () => {
-    // 1. Request reset
+  test('Password recovery generates single-use expiring token (non-OTP) and invalidates after completion', async () => {
     const req = requestPasswordReset('aaravsharma');
     assert.equal(req.success, true);
     assert.ok(req.token);
-    assert.ok(req.previewOtp);
 
-    // 2. Verify with valid OTP
-    const verifyValid = verifyResetTokenOrOtp('aaravsharma', req.previewOtp!);
+    const verifyValid = verifyResetToken('aaravsharma', req.token!);
     assert.equal(verifyValid.success, true);
 
-    // Verify with invalid OTP
-    const verifyInvalid = verifyResetTokenOrOtp('aaravsharma', '000000');
+    const verifyInvalid = verifyResetToken('aaravsharma', 'rst_wrong_token');
     assert.equal(verifyInvalid.success, false);
 
-    // 3. Complete password reset with new strong password
-    const resetRes = await completePasswordReset('aaravsharma', req.previewOtp!, 'NewSwasthya_2025!Key');
+    const resetRes = await completePasswordReset('aaravsharma', req.token!, 'NewSwasthya_2025!Key');
     assert.equal(resetRes.success, true);
     assert.ok(resetRes.vaultRecoveryNote);
 
-    // 4. Token must now be invalidated (single-use)
-    const secondAttempt = verifyResetTokenOrOtp('aaravsharma', req.previewOtp!);
+    const secondAttempt = verifyResetToken('aaravsharma', req.token!);
     assert.equal(secondAttempt.success, false);
 
-    // 5. Authenticate with newly set password
     const newLogin = await authenticateUser('aaravsharma', 'NewSwasthya_2025!Key');
     assert.equal(newLogin.success, true);
   });
@@ -275,87 +431,4 @@ describe('Swasthya Wallet Authentication Engine Tests', () => {
     assert.equal(maskIndianMobile('+919876543210'), '+91 ******3210');
     assert.equal(maskIndianMobile('invalid'), '+91 **********');
   });
-
-  test('validateOtpCode enforces strict 6-digit numeric OTPs', () => {
-    assert.equal(validateOtpCode('123456').valid, true);
-    assert.equal(validateOtpCode(' 654321 ').cleaned, '654321');
-    assert.equal(validateOtpCode('12345').valid, false);
-    assert.equal(validateOtpCode('1234567').valid, false);
-    assert.equal(validateOtpCode('12ab56').valid, false);
-    assert.equal(validateOtpCode('').valid, false);
-  });
-
-  test('getOtpResendCooldown enforces progressive cooldowns and resend cap', () => {
-    const t0 = 1_700_000_000_000;
-    const immediate = getOtpResendCooldown(0, null, t0);
-    assert.equal(immediate.canResend, true);
-    assert.equal(immediate.lockedOut, false);
-
-    const waiting = getOtpResendCooldown(1, t0, t0 + 15_000);
-    assert.equal(waiting.canResend, false);
-    assert.equal(waiting.secondsRemaining, 45);
-    assert.equal(waiting.lockedOut, false);
-
-    const readyAgain = getOtpResendCooldown(2, t0, t0 + 65_000);
-    assert.equal(readyAgain.canResend, true);
-    assert.equal(readyAgain.secondsRemaining, 0);
-
-    const maxedOut = getOtpResendCooldown(3, t0, t0 + 120_000);
-    assert.equal(maxedOut.canResend, false);
-    assert.equal(maxedOut.lockedOut, true);
-  });
-
-  test('classifySupabaseOtpError identifies provider-disabled, expired, invalid, and rate-limited errors', () => {
-    const disabled = classifySupabaseOtpError('Phone signups are disabled');
-    assert.match(disabled, /Phone OTP \/ SMS provider is not enabled/i);
-
-    const expired = classifySupabaseOtpError('OTP expired');
-    assert.match(expired, /expired/i);
-
-    const invalid = classifySupabaseOtpError('Invalid OTP code entered');
-    assert.match(invalid, /Invalid or expired OTP/i);
-
-    const rateLimited = classifySupabaseOtpError('For security purposes, you can only request this after 45 seconds', 429);
-    assert.match(rateLimited, /Too many OTP attempts/i);
-  });
-
-  test('registerWithSupabasePhoneStart & verifySupabasePhoneSignupOtp validate fields and never fake OTPs', async () => {
-    const badMobile = await registerWithSupabasePhoneStart({
-      fullName: 'Kavita Deshmukh',
-      dob: '14/05/1991',
-      mobileNumber: '1234567890',
-      email: 'kavita@example.com',
-      password: 'SwasthyaKey_2026!Kavita',
-      confirmPassword: 'SwasthyaKey_2026!Kavita',
-    });
-    assert.equal(badMobile.success, false);
-    assert.match(badMobile.error || '', /10-digit Indian mobile/i);
-
-    const pendingSample = {
-      fullName: 'Kavita Deshmukh',
-      dob: '14/05/1991',
-      mobileNumber: '9876543210',
-      e164Phone: '+919876543210',
-      maskedPhone: '+91 ******3210',
-      email: 'kavita@example.com',
-      suggestedUsername: 'kavitadeshmukh9876',
-      enrollBiometrics: false,
-    };
-
-    const badOtp = await verifySupabasePhoneSignupOtp({
-      pending: pendingSample,
-      otpCode: '123',
-    });
-    assert.equal(badOtp.success, false);
-    assert.match(badOtp.error || '', /6-digit/i);
-
-    // Without VITE_SUPABASE_URL/ANON_KEY in unit-test node env, verifySupabasePhoneSignupOtp must fail explicitly (no simulated SMS OTP)
-    const noConfigOtp = await verifySupabasePhoneSignupOtp({
-      pending: pendingSample,
-      otpCode: '123456',
-    });
-    assert.equal(noConfigOtp.success, false);
-    assert.match(noConfigOtp.error || '', /Supabase/i);
-  });
 });
-

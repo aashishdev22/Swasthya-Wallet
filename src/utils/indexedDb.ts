@@ -22,6 +22,10 @@ import {
   UserMedicine,
   VaccineItem,
 } from '../types/health.ts';
+import {
+  getNativeAndroidSqlitePlugin,
+  isNativeAndroidEncryptedSqliteActive,
+} from './androidSqliteBridge.ts';
 
 const DB_NAME = 'swasthya_wallet_vault_db';
 const DB_VERSION = 3;
@@ -159,13 +163,13 @@ export function isPersistentBrowserStorageAvailable(): boolean {
 }
 
 export function isAndroidEncryptedSqliteAvailable(): boolean {
-  if (typeof window === 'undefined') return false;
-  const w = window as any;
-  return Boolean(w.Capacitor?.isNativePlatform?.() && w.Capacitor?.Plugins?.CapacitorSQLite);
+  return isNativeAndroidEncryptedSqliteActive();
 }
 
 class IndexedDBVault implements LocalVaultAdapter {
-  public readonly engineName: 'IndexedDB' | 'AndroidSQLite' = 'IndexedDB';
+  public get engineName(): 'IndexedDB' | 'AndroidSQLite' {
+    return isAndroidEncryptedSqliteAvailable() ? 'AndroidSQLite' : 'IndexedDB';
+  }
   private db: IDBDatabase | null = null;
   private isReadyPromise: Promise<IDBDatabase>;
   private testMemoryOverride: {
@@ -173,7 +177,7 @@ class IndexedDBVault implements LocalVaultAdapter {
   } | null = null;
 
   constructor() {
-    if (typeof window === 'undefined') {
+    if (typeof window === 'undefined' || isAndroidEncryptedSqliteAvailable()) {
       this.isReadyPromise = Promise.reject(new PersistentStorageUnavailableError());
       this.isReadyPromise.catch(() => {});
     } else {
@@ -182,7 +186,7 @@ class IndexedDBVault implements LocalVaultAdapter {
   }
 
   public isPersistentStorageSupported(): boolean {
-    return isPersistentBrowserStorageAvailable() || Boolean(this.testMemoryOverride);
+    return isAndroidEncryptedSqliteAvailable() || isPersistentBrowserStorageAvailable() || Boolean(this.testMemoryOverride);
   }
 
   public enableIsolatedTestDriverForNode(): void {
@@ -290,6 +294,16 @@ class IndexedDBVault implements LocalVaultAdapter {
       store.set(String(pk), structuredClone(value));
       return;
     }
+    if (isAndroidEncryptedSqliteAvailable()) {
+      const pk = String(value.scopedKey || value.id || value.key);
+      await getNativeAndroidSqlitePlugin().putItem({
+        storeName,
+        entryKey: pk,
+        userId: typeof value.userId === 'string' ? value.userId : '',
+        value,
+      });
+      return;
+    }
     const db = await this.requireDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(storeName, 'readwrite');
@@ -304,6 +318,10 @@ class IndexedDBVault implements LocalVaultAdapter {
     if (this.testMemoryOverride) {
       return Array.from(this.getTestStore(storeName).values()).map((v) => structuredClone(v));
     }
+    if (isAndroidEncryptedSqliteAvailable()) {
+      const res = await getNativeAndroidSqlitePlugin().getAllItems({ storeName });
+      return Array.isArray(res?.items) ? res.items : [];
+    }
     const db = await this.requireDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(storeName, 'readonly');
@@ -317,6 +335,10 @@ class IndexedDBVault implements LocalVaultAdapter {
   private async deleteItem(storeName: string, key: string): Promise<void> {
     if (this.testMemoryOverride) {
       this.getTestStore(storeName).delete(key);
+      return;
+    }
+    if (isAndroidEncryptedSqliteAvailable()) {
+      await getNativeAndroidSqlitePlugin().deleteItem({ storeName, entryKey: key });
       return;
     }
     const db = await this.requireDB();
@@ -334,6 +356,11 @@ class IndexedDBVault implements LocalVaultAdapter {
       return Array.from(this.getTestStore(storeName).values())
         .filter((row: any) => row.userId === userId)
         .map((row: any) => structuredClone(row.data as T));
+    }
+    if (isAndroidEncryptedSqliteAvailable()) {
+      const res = await getNativeAndroidSqlitePlugin().getAllByUser({ storeName, userId });
+      const rows = Array.isArray(res?.items) ? res.items : [];
+      return rows.map((r: any) => (r?.data !== undefined ? (r.data as T) : (r as T)));
     }
     const db = await this.requireDB();
     return new Promise((resolve, reject) => {
@@ -365,6 +392,10 @@ class IndexedDBVault implements LocalVaultAdapter {
     if (this.testMemoryOverride) {
       const hit = this.getTestStore('vault_metadata').get(key);
       return hit ? (structuredClone(hit.value) as T) : null;
+    }
+    if (isAndroidEncryptedSqliteAvailable()) {
+      const res = await getNativeAndroidSqlitePlugin().getByKey({ storeName: 'vault_metadata', entryKey: key });
+      return res?.item ? (res.item.value as T) : null;
     }
     const db = await this.requireDB();
     return new Promise((resolve, reject) => {
@@ -619,6 +650,27 @@ class IndexedDBVault implements LocalVaultAdapter {
           databaseSizeBytes: records.length * 1024,
           lastLocalSaveTimestamp: (await this.getMetadata<number>('last_local_save_ts')) || Date.now(),
           storageEngine: 'IndexedDB',
+        };
+      }
+
+      if (isAndroidEncryptedSqliteAvailable()) {
+        const records = await this.getHealthRecords(userId);
+        const queue = await this.getPendingSyncQueue(userId);
+        const medicinesCount = userId ? (await this.getAllByUser('user_medicines', userId)).length : 0;
+        const vaccinesCount = userId ? (await this.getAllByUser('vaccinations', userId)).length : 0;
+        const appointmentsCount = userId ? (await this.getAllByUser('appointments', userId)).length : 0;
+        const sizeRes = await getNativeAndroidSqlitePlugin().getDatabaseSizeBytes().catch(() => ({ sizeBytes: 0 }));
+        return {
+          recordsCount: records.length,
+          prescriptionsCount: records.filter((r) => r.category === 'prescription').length,
+          reportsCount: records.filter((r) => r.category === 'lab' || r.category === 'imaging').length,
+          medicinesCount,
+          vaccinesCount,
+          appointmentsCount,
+          pendingSyncCount: queue.length,
+          databaseSizeBytes: sizeRes?.sizeBytes || records.length * 4096,
+          lastLocalSaveTimestamp: await this.getMetadata<number>('last_local_save_ts'),
+          storageEngine: 'AndroidSQLite',
         };
       }
 
