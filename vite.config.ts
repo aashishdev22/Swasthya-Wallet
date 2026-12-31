@@ -5,11 +5,16 @@ import { defineConfig, loadEnv } from 'vite';
 
 const DEFAULT_API_BASE_URL = 'https://swasthya-wallet-api.onrender.com';
 
+function stripQuotes(val: string): string {
+  return val.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const apiBaseUrl = (env.VITE_API_BASE_URL || process.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL)
-    .trim()
-    .replace(/\/+$/, '');
+  const apiBaseUrl = stripQuotes(env.VITE_API_BASE_URL || process.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL).replace(
+    /\/+$/,
+    ''
+  );
 
   return {
     plugins: [react(), tailwindcss()],

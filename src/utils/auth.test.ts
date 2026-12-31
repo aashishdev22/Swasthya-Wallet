@@ -227,6 +227,40 @@ describe('Swasthya Wallet Authentication Engine & Zero-OTP Firebase Tests', () =
     assert.ok(cfg.appId);
     assert.equal(isFirebaseConfigured(), true);
     assert.ok(getFirebaseWebClientId());
+
+    // Quoted AI Studio secret values (e.g. "\"swasthya-wallet\"") and trailing commas are stripped cleanly
+    const quotedCfg = resolveFirebaseConfig(
+      {
+        VITE_FIREBASE_API_KEY: '"AIzaSyTestKey1234567890",',
+        VITE_FIREBASE_AUTH_DOMAIN: '"swasthya-wallet.firebaseapp.com"',
+        VITE_FIREBASE_PROJECT_ID: '"swasthya-wallet"',
+        VITE_FIREBASE_STORAGE_BUCKET: '"swasthya-wallet.firebasestorage.app"',
+        VITE_FIREBASE_MESSAGING_SENDER_ID: '"191695726399"',
+        VITE_FIREBASE_APP_ID: '"1:191695726399:web:c5f9ba445484fa4baf158a"',
+        VITE_FIREBASE_MEASUREMENT_ID: '"G-79XW4W9XLL"',
+      },
+      {
+        projectId: 'different-legacy-project',
+        oAuthClientId: '999999-wrong.apps.googleusercontent.com',
+      }
+    );
+    assert.equal(quotedCfg.apiKey, 'AIzaSyTestKey1234567890');
+    assert.equal(quotedCfg.projectId, 'swasthya-wallet');
+    assert.equal(quotedCfg.authDomain, 'swasthya-wallet.firebaseapp.com');
+    assert.equal(quotedCfg.messagingSenderId, '191695726399');
+    assert.equal(quotedCfg.appId, '1:191695726399:web:c5f9ba445484fa4baf158a');
+    // Must NOT pull oAuthClientId from a mismatched fallback project
+    assert.equal(quotedCfg.oAuthClientId, undefined);
+    assert.equal(
+      isFirebaseConfigured({
+        VITE_FIREBASE_API_KEY: '"AIzaSyTestKey1234567890"',
+        VITE_FIREBASE_AUTH_DOMAIN: '"swasthya-wallet.firebaseapp.com"',
+        VITE_FIREBASE_PROJECT_ID: '"swasthya-wallet"',
+        VITE_FIREBASE_MESSAGING_SENDER_ID: '"191695726399"',
+        VITE_FIREBASE_APP_ID: '"1:191695726399:web:c5f9ba445484fa4baf158a"',
+      }),
+      true
+    );
   });
 
   test('Firebase Google user mapper preserves verified Google identity without synthetic health fields', () => {

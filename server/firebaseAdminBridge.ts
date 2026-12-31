@@ -21,14 +21,22 @@ interface FirebaseProjectPublicConfig {
 }
 
 function stripWrappingQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1).trim();
+  let cleaned = value.trim().replace(/[,;]+$/, '').trim();
+  let changed = true;
+  while (changed && cleaned.length >= 2) {
+    changed = false;
+    if (cleaned.startsWith('\\"') && cleaned.endsWith('\\"') && cleaned.length >= 4) {
+      cleaned = cleaned.slice(2, -2).trim();
+      changed = true;
+    } else if (
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+      changed = true;
+    }
   }
-  return trimmed;
+  return cleaned;
 }
 
 function loadPublicProjectConfig(): FirebaseProjectPublicConfig {
@@ -42,9 +50,13 @@ function loadPublicProjectConfig(): FirebaseProjectPublicConfig {
     fileCfg = {};
   }
 
+  const envProjectId = stripWrappingQuotes(process.env.VITE_FIREBASE_PROJECT_ID || '');
+  const fileProjectId = stripWrappingQuotes(fileCfg.projectId || '');
+  const allowFileFallback = !envProjectId || !fileProjectId || envProjectId === fileProjectId;
+
   return {
-    projectId: stripWrappingQuotes(process.env.VITE_FIREBASE_PROJECT_ID || fileCfg.projectId || ''),
-    apiKey: stripWrappingQuotes(process.env.VITE_FIREBASE_API_KEY || fileCfg.apiKey || ''),
+    projectId: envProjectId || fileProjectId,
+    apiKey: stripWrappingQuotes(process.env.VITE_FIREBASE_API_KEY || (allowFileFallback ? fileCfg.apiKey || '' : '')),
   };
 }
 

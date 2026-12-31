@@ -29,6 +29,7 @@ import {
 } from 'firebase/auth';
 import { SocialLogin } from '@capgo/capacitor-social-login';
 import {
+  cleanEnvValue,
   getFirebaseAuth,
   getFirebaseConfigError,
   getFirebaseWebClientId,
@@ -57,7 +58,7 @@ let nativeGoogleInitialized = false;
 const PRODUCTION_RENDER_API_BASE_URL = 'https://swasthya-wallet-api.onrender.com';
 
 export function getAuthApiBaseUrl(): string {
-  const envBase = ((import.meta as any).env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const envBase = cleanEnvValue((import.meta as any).env?.VITE_API_BASE_URL).replace(/\/+$/, '');
   if (envBase) return envBase;
   return PRODUCTION_RENDER_API_BASE_URL;
 }
@@ -73,6 +74,9 @@ export function classifyFirebaseAuthError(err: any, fallbackContext?: string): s
   const message = String(err?.message || '').trim();
   const lowerMsg = message.toLowerCase();
 
+  if (code.includes('api-key-not-valid') || lowerMsg.includes('api-key-not-valid')) {
+    return 'Firebase Web API key is invalid or misconfigured. Verify VITE_FIREBASE_API_KEY and VITE_FIREBASE_PROJECT_ID match your Firebase project without extra quotes.';
+  }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || lowerMsg.includes('cancel')) {
     return 'Google authentication was cancelled before completion. No account or session was created.';
   }

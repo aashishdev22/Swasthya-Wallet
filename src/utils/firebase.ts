@@ -34,8 +34,27 @@ const PLACEHOLDER_MARKERS = [
   'changeme',
 ];
 
-function cleanEnvValue(val: unknown): string {
-  return typeof val === 'string' ? val.trim() : '';
+export function cleanEnvValue(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  let cleaned = val.trim();
+  // Strip accidental trailing commas/semicolons copied from JS firebaseConfig snippets
+  cleaned = cleaned.replace(/[,;]+$/, '').trim();
+  // Strip one or more layers of wrapping single/double quotes (e.g. "\"swasthya-wallet\"")
+  let changed = true;
+  while (changed && cleaned.length >= 2) {
+    changed = false;
+    if (cleaned.startsWith('\\"') && cleaned.endsWith('\\"') && cleaned.length >= 4) {
+      cleaned = cleaned.slice(2, -2).trim();
+      changed = true;
+    } else if (
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+      changed = true;
+    }
+  }
+  return cleaned;
 }
 
 function isPlaceholder(value: string): boolean {
@@ -44,22 +63,31 @@ function isPlaceholder(value: string): boolean {
   return PLACEHOLDER_MARKERS.some((marker) => lower.includes(marker));
 }
 
-export function resolveFirebaseConfig(): FirebaseClientConfig {
-  const env = (import.meta as any).env || {};
-  const jsonCfg = (rawAppletConfig || {}) as Partial<FirebaseClientConfig>;
+export function resolveFirebaseConfig(
+  envOverride?: Record<string, unknown>,
+  jsonOverride?: Partial<FirebaseClientConfig>
+): FirebaseClientConfig {
+  const env = (envOverride || (import.meta as any).env || {}) as Record<string, unknown>;
+  const jsonCfg = (jsonOverride || rawAppletConfig || {}) as Partial<FirebaseClientConfig>;
 
-  const apiKey = cleanEnvValue(env.VITE_FIREBASE_API_KEY) || cleanEnvValue(jsonCfg.apiKey);
-  const authDomain = cleanEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN) || cleanEnvValue(jsonCfg.authDomain);
-  const projectId = cleanEnvValue(env.VITE_FIREBASE_PROJECT_ID) || cleanEnvValue(jsonCfg.projectId);
+  const envProjectId = cleanEnvValue(env.VITE_FIREBASE_PROJECT_ID);
+  const jsonProjectId = cleanEnvValue(jsonCfg.projectId);
+  // Only fall back to firebase-applet-config.json when env doesn't target a different Firebase project
+  const allowJsonFallback = !envProjectId || !jsonProjectId || envProjectId === jsonProjectId;
+  const fallback = allowJsonFallback ? jsonCfg : {};
+
+  const apiKey = cleanEnvValue(env.VITE_FIREBASE_API_KEY) || cleanEnvValue(fallback.apiKey);
+  const authDomain = cleanEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN) || cleanEnvValue(fallback.authDomain);
+  const projectId = envProjectId || cleanEnvValue(fallback.projectId);
   const storageBucket =
-    cleanEnvValue(env.VITE_FIREBASE_STORAGE_BUCKET) || cleanEnvValue(jsonCfg.storageBucket) || undefined;
+    cleanEnvValue(env.VITE_FIREBASE_STORAGE_BUCKET) || cleanEnvValue(fallback.storageBucket) || undefined;
   const messagingSenderId =
-    cleanEnvValue(env.VITE_FIREBASE_MESSAGING_SENDER_ID) || cleanEnvValue(jsonCfg.messagingSenderId);
-  const appId = cleanEnvValue(env.VITE_FIREBASE_APP_ID) || cleanEnvValue(jsonCfg.appId);
+    cleanEnvValue(env.VITE_FIREBASE_MESSAGING_SENDER_ID) || cleanEnvValue(fallback.messagingSenderId);
+  const appId = cleanEnvValue(env.VITE_FIREBASE_APP_ID) || cleanEnvValue(fallback.appId);
   const measurementId =
-    cleanEnvValue(env.VITE_FIREBASE_MEASUREMENT_ID) || cleanEnvValue(jsonCfg.measurementId) || undefined;
+    cleanEnvValue(env.VITE_FIREBASE_MEASUREMENT_ID) || cleanEnvValue(fallback.measurementId) || undefined;
   const oAuthClientId =
-    cleanEnvValue(env.VITE_FIREBASE_WEB_CLIENT_ID) || cleanEnvValue(jsonCfg.oAuthClientId) || undefined;
+    cleanEnvValue(env.VITE_FIREBASE_WEB_CLIENT_ID) || cleanEnvValue(fallback.oAuthClientId) || undefined;
 
   return {
     apiKey,
@@ -73,8 +101,11 @@ export function resolveFirebaseConfig(): FirebaseClientConfig {
   };
 }
 
-export function isFirebaseConfigured(): boolean {
-  const cfg = resolveFirebaseConfig();
+export function isFirebaseConfigured(
+  envOverride?: Record<string, unknown>,
+  jsonOverride?: Partial<FirebaseClientConfig>
+): boolean {
+  const cfg = resolveFirebaseConfig(envOverride, jsonOverride);
   return (
     !isPlaceholder(cfg.apiKey) &&
     !isPlaceholder(cfg.authDomain) &&
@@ -86,7 +117,7 @@ export function isFirebaseConfigured(): boolean {
 
 export function getFirebaseConfigError(): string | null {
   if (isFirebaseConfigured()) return null;
-  return 'Firebase Authentication is not configured. Add VITE_FIREBASE_* keys or update firebase-applet-config.json with valid project credentials.';
+  return 'Firebase Authentication is not configured. Add VITE_FIREBASE_* keys (without surrounding quotes) or update firebase-applet-config.json with valid project credentials.';
 }
 
 export function getFirebaseWebClientId(): string | null {
